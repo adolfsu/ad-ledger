@@ -738,7 +738,7 @@ async function jstRun(cond) {
     const q = await jstCall(got.id, "OrderSku/GetPFSkuV3List", { isAds: false, condition: cond });
     if (!q.ok) throw new Error(q.msg || "查询失败");
     const count = (q.json && q.json.page && q.json.page.count) || 0;
-    if (!count) throw new Error("这个条件下没有数据，换个时间范围或店铺试试");
+    if (!count) throw new Error("这个条件下没有数据" + (cond.dateFld === "send_date" ? "（当前按发货时间统计，还没发货的订单不计入，可换更长的区间或改回支付时间）" : "") + "，换个时间范围或店铺试试");
 
     jstStep("已查到 " + count + " 行，正在生成导出文件…");
     const ec = Object.assign({}, cond, {

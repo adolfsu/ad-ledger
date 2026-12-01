@@ -18,6 +18,7 @@
 - `bg.js` 的 `jstPull()` 是「文件取不回来」时的兜底：按 `GetPFSkuV3List` 分页拉数据、用响应里的 `fldHeads[].title` 当表头。它靠「元素里含有多少个列字段」自适应找数据数组，不写死 `list/rows/items` 这些字段名。
 - `extension/jst.js` 里的 `JST_VER` 改了要一起改注释里的用法：它只在重复注入时用来判断新旧，实际靠 `removeListener` 替换旧监听，所以改逻辑不必动版本号，但**新增消息类型时必须保证幂等**（重注入后只留一个监听）。
 - `extension/jst.js` 是「一键抓取」的接口代理（content script，只跑 `erp321.com` 顶层页）：在页面里发 `pf.erp321.com/WebApi/PF/*` 请求，带上登录 Cookie 并绕开 CORS 限制；`bg.js` 里 `jstShops()` / `jstRun()` 负责开页、编排、下载、落盘，页面侧对应 `jst:*` 消息与 `#jstModal` 面板。**接口条件结构是照抄页面真实请求的（字段顺序也一致），少一个字段后端就可能判非法，改之前先对照 `规划-一键筛选导出.md` 里的取证样本。**
+- 报表的「订单时间类型」只由条件里的 `dateFld` 决定：`pay_date`＝支付时间（默认）、`send_date`＝发货时间（与聚水潭开放接口 order 的 `send_date` 同名，比 `deliver_date` 之类可靠）。UI 在 `JST_TIMES` 里增删选项，`jstCond()` 用 `p.timeType` 取值，预设存 `timeType`、无预设时记在 `cfg.lastTime`。改这里**不要**动其它条件字段和顺序。
 - 构建脚本里 `localStorage` 调用数断言（`get=11 set=15 del=0`）是防漂移的：新增一处 `localStorage.getItem/setItem` 就要同步改这个数字。
 - `extension/probe.js` 是阶段 0 的临时诊断采集（`manifest.json` 里以 content script 注入，`all_frames`），`bg.js` 里有配套的 `probe:*` 消息与 `storage.session` 暂存。它是临时工具，正式功能落地后整块删除（连同 manifest 的 `content_scripts`）。
 - 页面里的 `window.__imp = { file, buffer }` 是给 `import.js` 调用的导入入口，改导入逻辑时保持这个签名。

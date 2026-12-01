@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.4.1
+ *  版本：3.5.0
  */
 "use strict";
 
@@ -797,7 +797,14 @@ window.__imp = { file: impHandleFile, buffer: impHandleBuffer, open: impOpenTabl
 const JST_KEY = "adlog_jst_v1";
 const JST_FILE_KEY = "adledger_jst_file_v1";
 const JST_DATES = [["last7","近7天"],["last14","近14天"],["last30","近30天"],["cm","本月"],["lm","上月"],["custom","自定义"]];
-let JSTUI = { shops: [], picked: new Set(), presetId: "", dateMode: "last7", from: "", to: "", busy: false, q: "" };
+/* 订单时间类型：对应页面上的下拉框，后端只看 dateFld 这一个值
+ *   支付时间 pay_date（聚水潭默认）／发货时间 send_date（与开放接口 order 的 send_date 同名） */
+const JST_TIMES = [["pay_date","支付时间"],["send_date","发货时间"]];
+const JST_TIME_DESC = {
+  pay_date: "按订单支付时间归期：预售、跨月发货的订单算在付款那天，和聚水潭默认口径一致。",
+  send_date: "按订单发货时间归期：还没发货的订单不计入，退款/换货按发货日归期，适合看真实出库带来的利润。"
+};
+let JSTUI = { shops: [], picked: new Set(), presetId: "", dateMode: "last7", timeType: "pay_date", from: "", to: "", busy: false, q: "" };
 
 function jstExt(){ try { return !!(window.chrome && chrome.runtime && chrome.runtime.id); } catch (e){ return false; } }
 function jstCfg(){
@@ -836,7 +843,7 @@ function jstCond(p){
   return {
     seachType: 0,
     combineDate: [s.toISOString(), e.toISOString()],
-    dateFld: "pay_date",
+    dateFld: p.timeType || "pay_date",
     returnDateType: "cmf",
     shop: p.shops.slice(),
     act: [],
@@ -917,8 +924,10 @@ function jstEnsureModal(){
           '<div class="jstshops" id="jstShops"></div>' +
         '</div>' +
         '<div class="jstsec">' +
-          '<div class="jstsh"><b>📅 时间</b><span class="jstchips" id="jstDates"></span></div>' +
+          '<div class="jstsh"><b>📅 时间范围</b><span class="jstchips" id="jstDates"></span></div>' +
           '<div class="jstdate" id="jstCustomRow"><span>自定义</span><input type="date" id="jstFrom"><span>~</span><input type="date" id="jstTo"></div>' +
+          '<div class="jstsh mt"><b>🕒 订单时间</b><span class="jstchips" id="jstTimes"></span></div>' +
+          '<div class="jsthint" id="jstTimeHint"></div>' +
         '</div>' +
       '</div>' +
       '<div class="mfoot"><span class="mhint" id="jstHint">只用你已登录的聚水潭账号取数，不上传任何信息</span>' +
@@ -953,6 +962,15 @@ function jstEnsureModal(){
     jstPaintDates();
   });
   $("jstFrom").onchange = $("jstTo").onchange = () => { JSTUI.dateMode = "custom"; jstPaintDates(); };
+  $("jstTimes").addEventListener("click", e => {
+    const b = e.target.closest ? e.target.closest("[data-jsttime]") : null;
+    if (!b) return;
+    JSTUI.timeType = b.dataset.jsttime === "send_date" ? "send_date" : "pay_date";
+    const c = jstCfg();
+    c.lastTime = JSTUI.timeType;
+    jstCfgSave(c);
+    jstPaintTimes();
+  });
   $("jstPreset").onchange = e => jstApplyPreset(e.target.value);
   $("jstPSave").onclick = () => jstSavePreset(false);
   $("jstPAs").onclick = () => {
@@ -1017,6 +1035,17 @@ function jstPaintDates(){
   if ($("jstTo")) $("jstTo").value = r.b;
 }
 
+function jstPaintTimes(){
+  const box = $("jstTimes");
+  if (box){
+    box.innerHTML = JST_TIMES.map(t =>
+      '<button type="button" class="btn ghost' + (JSTUI.timeType === t[0] ? " on" : "") + '" data-jsttime="' + t[0] + '">' + t[1] + '</button>'
+    ).join("");
+  }
+  const h = $("jstTimeHint");
+  if (h) h.textContent = JST_TIME_DESC[JSTUI.timeType] || JST_TIME_DESC.pay_date;
+}
+
 function jstPaintPresets(){
   const sel = $("jstPreset");
   if (!sel) return;
@@ -1027,7 +1056,7 @@ function jstPaintPresets(){
   sel.value = JSTUI.presetId || "";
   const cur = c.presets.filter(p => p.id === JSTUI.presetId)[0];
   const h = $("jstPHint");
-  if (h) h.textContent = cur ? ("店铺 " + (cur.shops || []).length + " 个 · 更新于 " + new Date(cur.at || Date.now()).toLocaleDateString("zh-CN")) : "选一个预设，或直接调好条件后「另存为」";
+  if (h) h.textContent = cur ? ("店铺 " + (cur.shops || []).length + " 个 · " + (cur.timeType === "send_date" ? "按发货时间" : "按支付时间") + " · 更新于 " + new Date(cur.at || Date.now()).toLocaleDateString("zh-CN")) : "选一个预设，或直接调好条件后「另存为」";
 }
 
 function jstApplyPreset(id){
@@ -1037,6 +1066,7 @@ function jstApplyPreset(id){
   if (p){
     JSTUI.picked = new Set((p.shops || []).map(Number).filter(Boolean));
     JSTUI.dateMode = p.dateMode || "last7";
+    JSTUI.timeType = p.timeType === "send_date" ? "send_date" : "pay_date";
     JSTUI.from = p.from || "";
     JSTUI.to = p.to || "";
   }
@@ -1044,6 +1074,7 @@ function jstApplyPreset(id){
   jstCfgSave(c);
   jstPaintShops();
   jstPaintDates();
+  jstPaintTimes();
   jstPaintPresets();
 }
 
@@ -1054,7 +1085,7 @@ function jstSavePreset(asNew){
   if (asNew){
     const name = ($("jstName") && $("jstName").value || "").trim();
     if (!name){ toast("给预设起个名字"); return; }
-    const item = { id: "p" + Date.now().toString(36), name: name.slice(0, 24), shops: shops, dateMode: JSTUI.dateMode, from: JSTUI.from, to: JSTUI.to, at: Date.now() };
+    const item = { id: "p" + Date.now().toString(36), name: name.slice(0, 24), shops: shops, dateMode: JSTUI.dateMode, timeType: JSTUI.timeType, from: JSTUI.from, to: JSTUI.to, at: Date.now() };
     c.presets.push(item);
     JSTUI.presetId = item.id;
     $("jstNameRow").classList.add("hidden");
@@ -1063,6 +1094,7 @@ function jstSavePreset(asNew){
     if (!item){ jstSavePreset(true); return; }
     item.shops = shops;
     item.dateMode = JSTUI.dateMode;
+    item.timeType = JSTUI.timeType;
     item.from = JSTUI.from;
     item.to = JSTUI.to;
     item.at = Date.now();
@@ -1119,10 +1151,10 @@ async function jstGo(){
   jstBusy(true);
   jstStatus("正在连接聚水潭…");
   try {
-    const cond = jstCond({ shops: shops, dateMode: JSTUI.dateMode, from: r0.a, to: r0.b });
+    const cond = jstCond({ shops: shops, dateMode: JSTUI.dateMode, from: r0.a, to: r0.b, timeType: JSTUI.timeType });
     const r = await chrome.runtime.sendMessage({ type: "jst:run", condition: cond });
     if (!r || !r.ok) throw new Error((r && r.msg) || "执行失败");
-    jstStatus("已生成 " + r.count + " 行，正在取回文件…");
+    jstStatus("已按" + (JSTUI.timeType === "send_date" ? "发货" : "支付") + "时间生成 " + r.count + " 行，正在取回文件…");
     const box = (await chrome.storage.local.get(JST_FILE_KEY))[JST_FILE_KEY];
     if (!box) throw new Error("数据没有落到本地，请重试");
     await chrome.storage.local.remove(JST_FILE_KEY).catch(() => {});
@@ -1157,7 +1189,9 @@ function jstOpen(){
   if (c.last && !JSTUI.presetId) JSTUI.presetId = c.last;
   jstPaintPresets();
   if (JSTUI.presetId) jstApplyPreset(JSTUI.presetId);
+  else if (c.lastTime) JSTUI.timeType = c.lastTime === "send_date" ? "send_date" : "pay_date";
   jstPaintDates();
+  jstPaintTimes();
   jstPaintShops();
   jstStatus("只用你已登录的聚水潭账号取数，不上传任何信息");
   $("jstModal").classList.add("show");
