@@ -33,3 +33,13 @@
 - `adlog_table_v1` 是 v2.2.0 的旧键，只保留读一次做迁移（搬进 IDB 后写空串），新代码不要再往里写全文。
 - 表格数据**不参与云同步**，也不要在同步合并里加它；改存储层时保证 `tableCacheLoad/Set/Clear` 三个入口的签名不变。
 - 插件安装与同步规则见 `插件安装说明.md`。
+
+## 界面约定（v3.5.1 起）
+
+- **字号只用 5 档**：`--fs-xs/sm/md/lg/xl` = 11/12/13/15/20。`<style>` 里已全部变量化，新样式不要再写 `font-size:12.5px` 这种零散值；内联 `style` 里残留的也应逐步收掉。
+- **顶栏结构**：`#topbar` 只放标题、来源徽章、视图页签和 `.topacts`（主操作 → `.topsep` → 记录操作 → `.topsep` → `.iconbtn`）。明细页的搜索/排序/显示列/清空筛选在 `#detailTools`（`.detailbar`），**不在 topbar 里**；`paintTopbarMode()` 负责给它加 `hidden`，加新控件不要塞回顶栏。
+- **选中态**统一用 `.btn.on`（主色描边 + `--soft` 底）。汇总页时间快捷按钮靠 `dateQuick` + `paintDateQuick()` 维护，手改日期会自动变成 `custom` 并取消选中，别另写一套。
+- **提示条**：`toast(msg, opt)`，`opt.kind` 取 `info|ok|warn|err`（左侧色条），`opt.action={label,fn}` 时右侧出现「撤销」并把停留时间延长到 6.5s。删除类操作优先用「先执行 + 撤销」，不要再加 `confirm()`；确实无法撤销的（删计划、删预设）才用 `warn` 直说。
+- **投放调整的视觉信号统一用琥珀色** `--amber`：表格 `has-adj` 行、折线图调整标记、字段趋势线都用它，不要用主题蓝。
+- **空态** `#emptyState` = 三张 `[data-empty]` 入口卡片 + 拖放区，动作复用 `#fileInput` / `#btnJst`；扩展环境没有一键抓取时 `#emptyJst` 由 `jstBoot()` 隐藏。
+- 主题缺省是**浅色**（`:root`），`applyTheme` 的按钮文字只放图标（🌙 / ☀️），判断下一次主题时缺省也按浅色算。

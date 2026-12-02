@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.5.0
+ *  版本：3.5.1
  */
 "use strict";
 
@@ -68,6 +68,7 @@ const TABLE_META_KEY = "adlog_tmeta_v1";   /* 小索引：文件名、行数、�
 const IDB_NAME = "adlog_store", IDB_STORE = "kv", IDB_TABLE = "table_v1";
 let _noPersist = false;      // 从缓存恢复时不回写，省一次 IO
 let _restoring = false;      // 恢复中：提示语换成「已恢复」
+let lastTableText = "", lastTableName = "";   // 最近一次导入的原文：清除后「撤销」用它原样恢复
 
 /* ---------- IndexedDB：存表格正文 ----------
  * localStorage 只有 5MB（还按 UTF-16 双字节算，中文表格实际只能装两兆多字符）。
@@ -168,7 +169,7 @@ function tableCacheSet(text, name, meta){
     console.warn("[table] IndexedDB 写入失败，退回 localStorage", err);
     try{
       ST.set(TABLE_KEY, JSON.stringify(full));
-      toast("表格已保存到本机（兼容模式，上限约 5 MB）");
+      toast("表格已保存到本机（兼容模式，上限约 5 MB）","warn");
     }catch(e2){
       const mb = Math.max(0.1, body.length * 2 / 1048576).toFixed(1);
       toast(`表格较大（约 ${mb} MB），本机存储放不下，本次未保存；下次打开需重新导入`);
@@ -217,7 +218,7 @@ function paintSrcChip(){
 document.addEventListener("click", e => {
   if(!e.target.closest("#srcClear")) return;
   e.preventDefault();
-  if(!confirm("清除已保存的表格数据？\n清除后需要重新导入表格才能看到数据。")) return;
+  const snap={rows:ROWS, headers:HEADERS, cols:visibleCols.slice(), filters:colFilters, search:searchText, text:lastTableText, name:lastTableName};
   tableCacheClear();
   ROWS = []; HEADERS = []; visibleCols = [...DEFAULT_COLS];
   filtered = []; colFilters = {}; searchText = ""; page = 1;
@@ -227,7 +228,12 @@ document.addEventListener("click", e => {
   if(tf) tf.innerHTML = "";
   if(mt) mt.classList.add("hidden");
   try{ switchView("detail"); buildColPop(); render(); }catch(err){ console.error(err); }
-  toast("已清除保存的表格数据");
+  toast("已清除保存的表格数据", {kind:"warn", action:{label:"撤销", fn:()=>{
+    if(snap.text){ loadCSVText(snap.text, snap.name); toast("已恢复表格",{kind:"ok"}); return; }
+    ROWS=snap.rows; HEADERS=snap.headers; visibleCols=snap.cols; colFilters=snap.filters; searchText=snap.search;
+    try{ render(); }catch(err){ console.error(err); }
+    toast("已恢复表格",{kind:"ok"});
+  }}});
 });
 
 /* ================= CSV 解析 ================= */
@@ -252,7 +258,7 @@ function parseCSV(text){
 }
 function loadCSVText(text, name){
   const raw = parseCSV(text);
-  if(raw.length<2){ toast("文件为空或格式不正确"); return; }
+  if(raw.length<2){ toast("文件为空或格式不正确","err"); return; }
   HEADERS = raw[0].map(h=>h.trim());
   const need = DEFAULT_COLS.filter(c=>c!=="图片");
   const missing = need.filter(c=>!HEADERS.includes(c));
@@ -278,6 +284,7 @@ function loadCSVText(text, name){
     ? `已恢复上次导入的「${name}」：${ROWS.length} 行`
     : `已加载「${name||"内嵌数据"}」：${ROWS.length} 行 × ${HEADERS.length} 列` + (missing.length?`（缺少列：${missing.join("、")}）`:""));
   tableCacheSet(text, name);
+  lastTableText = text; lastTableName = name || "";
 }
 
 /* ================= 表格导入：CSV / XLSX ================= */
@@ -782,7 +789,7 @@ async function impHandleFile(file){
     await impHandleBuffer(file.name, buf);
   } catch (e){
     console.error(e);
-    toast("读取失败：" + ((e && e.message) || e));
+    toast("读取失败：" + ((e && e.message) || e),"err");
   }
 }
 
@@ -1081,10 +1088,10 @@ function jstApplyPreset(id){
 function jstSavePreset(asNew){
   const c = jstCfg();
   const shops = Array.from(JSTUI.picked);
-  if (!shops.length){ toast("先选至少一个店铺"); return; }
+  if (!shops.length){ toast("先选至少一个店铺","warn"); return; }
   if (asNew){
     const name = ($("jstName") && $("jstName").value || "").trim();
-    if (!name){ toast("给预设起个名字"); return; }
+    if (!name){ toast("给预设起个名字","warn"); return; }
     const item = { id: "p" + Date.now().toString(36), name: name.slice(0, 24), shops: shops, dateMode: JSTUI.dateMode, timeType: JSTUI.timeType, from: JSTUI.from, to: JSTUI.to, at: Date.now() };
     c.presets.push(item);
     JSTUI.presetId = item.id;
@@ -1114,7 +1121,7 @@ function jstDelPreset(){
   JSTUI.presetId = "";
   jstCfgSave(c);
   jstPaintPresets();
-  toast("已删除预设「" + item.name + "」");
+  toast("已删除预设「" + item.name + "」","warn");
 }
 
 /* ---------- 取数与执行 ---------- */
@@ -1202,7 +1209,7 @@ function jstOpen(){
 (function jstBoot(){
   const btn = $("btnJst");
   if (!btn) return;
-  if (!jstExt()){ btn.style.display = "none"; return; }
+  if (!jstExt()){ btn.style.display = "none"; const ec=$("emptyJst"); if(ec) ec.classList.add("hidden"); return; }
   btn.style.display = "";
   btn.onclick = jstOpen;
   try {
@@ -1261,19 +1268,39 @@ function fmtPct(v){ const n=toNum(v); if(isNaN(n)) return "—"; return n.toFixe
 function fPr(v){ return (typeof v==="number"&&!isNaN(v))?(v*100).toFixed(1)+"%":"—"; }
 function moneyCls(v){ const n=toNum(v); return isNaN(n)?"":n>0?"pos":n<0?"neg":""; }
 let toastTimer=null;
-function toast(msg){ const t=$("toast"); t.textContent=msg; t.style.display="block"; clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.style.display="none",2600); }
+function hideToast(){ const t=$("toast"); if(t) t.classList.remove("show"); clearTimeout(toastTimer); }
+/* type: info(默认) / ok / warn / err；opt.action = {label, fn} 时右侧出现「撤销」，停留时间加长 */
+function toast(msg,opt){
+  const t=$("toast"); if(!t) return;
+  opt = (typeof opt==="string") ? {kind:opt} : (opt||{});
+  t.className = "toast show k-" + (opt.kind || "info");
+  const m=$("toastMsg");
+  if(m) m.textContent=msg; else t.textContent=msg;
+  const a=$("toastAct");
+  clearTimeout(toastTimer);
+  if(a){
+    if(opt.action){
+      a.textContent=opt.action.label||"撤销";
+      a.classList.remove("hidden");
+      a.onclick=ev=>{ ev.preventDefault(); ev.stopPropagation(); hideToast(); try{ opt.action.fn(); }catch(err){ console.error(err); } };
+    }else{
+      a.classList.add("hidden"); a.onclick=null;
+    }
+  }
+  toastTimer=setTimeout(hideToast, opt.ms || (opt.action?6500:2600));
+}
 /* 一键复制（捕获阶段拦截，避免触发抽屉钻取） */
 function copyText(s){
   if(navigator.clipboard&&navigator.clipboard.writeText){
-    navigator.clipboard.writeText(s).then(()=>toast("已复制："+(s.length>30?s.slice(0,30)+"…":s))).catch(()=>fallbackCopy(s));
+    navigator.clipboard.writeText(s).then(()=>toast("已复制："+(s.length>30?s.slice(0,30)+"…":s),"ok")).catch(()=>fallbackCopy(s));
   } else fallbackCopy(s);
 }
 function fallbackCopy(s){
   const ta=document.createElement("textarea"); ta.value=s;
   ta.style.position="fixed"; ta.style.opacity="0"; document.body.appendChild(ta);
   ta.focus(); ta.select();
-  try{ document.execCommand("copy"); toast("已复制："+(s.length>30?s.slice(0,30)+"…":s)); }
-  catch(_){ toast("复制失败，请手动复制"); }
+  try{ document.execCommand("copy"); toast("已复制："+(s.length>30?s.slice(0,30)+"…":s),"ok"); }
+  catch(_){ toast("复制失败，请手动复制","err"); }
   ta.remove();
 }
 document.addEventListener("click",e=>{
@@ -1741,6 +1768,7 @@ function calcRoi(amount,ad,profit){
 /* 顶栏控件按页显隐：document 级搜索/排序/显示列/清空筛选 仅在明细页有意义 */
 function paintTopbarMode(v){
   const tb=$("topbar"); if(tb) tb.classList.toggle("donly-hide", v!=="detail");
+  const db=$("detailTools"); if(db) db.classList.toggle("hidden", v!=="detail");
   if(v!=="detail"){ hideColPop(); const cp=document.getElementById("colPop"); if(cp) cp.style.display="none"; }
 }
 
@@ -1890,19 +1918,31 @@ document.querySelectorAll("#dateGroupTabs .vtab").forEach(t=>t.onclick=()=>{
   renderDateSummary();
 });
 /* 时间维度页的时间范围 */
-function setDateRange(a,b){ dateRange={a:a||"",b:b||""}; $("dateRangeA").value=a||""; $("dateRangeB").value=b||""; renderDateSummary(); }
+/* 时间维度页的时间范围：快捷按钮的选中态跟着一起走 */
+let dateQuick="all";
+function paintDateQuick(){
+  document.querySelectorAll("#dateCtrl [data-dr]").forEach(x=>x.classList.toggle("on", x.dataset.dr===dateQuick));
+}
+function setDateRange(a,b,quick){
+  dateRange={a:a||"",b:b||""};
+  $("dateRangeA").value=a||""; $("dateRangeB").value=b||"";
+  dateQuick = quick===undefined ? ((a||b)?"custom":"all") : quick;
+  paintDateQuick();
+  renderDateSummary();
+}
 document.querySelectorAll("#dateCtrl [data-dr]").forEach(b=>b.onclick=()=>{
   const today=new Date(), q=b.dataset.dr;
   const f=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
   const yest=f(new Date(today.getFullYear(),today.getMonth(),today.getDate()-1));   // 昨天（今天及以后不可选）
-  if(q==="all") setDateRange("","");
-  else if(q==="7") setDateRange(f(new Date(today.getFullYear(),today.getMonth(),today.getDate()-7)),yest);
-  else if(q==="30") setDateRange(f(new Date(today.getFullYear(),today.getMonth(),today.getDate()-30)),yest);
-  else if(q==="cm"){ const a=f(new Date(today.getFullYear(),today.getMonth(),1)); setDateRange(a,yest<a?a:yest); }
-  else if(q==="lm") setDateRange(f(new Date(today.getFullYear(),today.getMonth()-1,1)),f(new Date(today.getFullYear(),today.getMonth(),0)));
+  if(q==="all") setDateRange("","",q);
+  else if(q==="7") setDateRange(f(new Date(today.getFullYear(),today.getMonth(),today.getDate()-7)),yest,q);
+  else if(q==="30") setDateRange(f(new Date(today.getFullYear(),today.getMonth(),today.getDate()-30)),yest,q);
+  else if(q==="cm"){ const a=f(new Date(today.getFullYear(),today.getMonth(),1)); setDateRange(a,yest<a?a:yest,q); }
+  else if(q==="lm") setDateRange(f(new Date(today.getFullYear(),today.getMonth()-1,1)),f(new Date(today.getFullYear(),today.getMonth(),0)),q);
 });
-$("dateRangeA").onchange=()=>{ dateRange.a=$("dateRangeA").value; renderDateSummary(); };
-$("dateRangeB").onchange=()=>{ dateRange.b=$("dateRangeB").value; renderDateSummary(); };
+$("dateRangeA").onchange=()=>{ dateRange.a=$("dateRangeA").value; dateQuick="custom"; paintDateQuick(); renderDateSummary(); };
+$("dateRangeB").onchange=()=>{ dateRange.b=$("dateRangeB").value; dateQuick="custom"; paintDateQuick(); renderDateSummary(); };
+paintDateQuick();
 
 /* --- 汇总：店铺 / 链接筛选（复用通用多选组件） --- */
 function updateShopBtn(){ $("dateShopBtn").textContent=dateShops.size?`🏪 ${dateShops.size} 家店铺`:"🏪 全部店铺"; }
@@ -2875,16 +2915,27 @@ document.addEventListener("click",e=>{
 // 导入
 $("btnImport").onclick=()=>$("fileInput").click();
 /* 主题切换（深/浅，localStorage 持久化） */
+const ICON_MOON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>';
+const ICON_SUN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M4.4 4.4l1.6 1.6M18 18l1.6 1.6M2.6 12h2.2M19.2 12h2.2M4.4 19.6 6 18M18 6l1.6-1.6"/></svg>';
 function applyTheme(t){
   document.documentElement.dataset.theme=t;
-  $("themeBtn").textContent=t==="light"?"🌙 深色":"☀️ 浅色";
-  $("themeBtn").title=t==="light"?"切换到深色主题":"切换到浅色主题";
+  const label=t==="light"?"切换到深色主题":"切换到浅色主题";
+  $("themeBtn").innerHTML=t==="light"?ICON_MOON:ICON_SUN;
+  $("themeBtn").title=label;
+  $("themeBtn").setAttribute("aria-label",label);
   try{ ST.set("gpv-theme",t); }catch(_){}
 }
-$("themeBtn").onclick=()=>applyTheme((document.documentElement.dataset.theme||"dark")==="dark"?"light":"dark");
+/* 未设置 data-theme 时页面走 :root 的浅色变量，所以缺省按浅色算，首次点击才会真正切到深色 */
+$("themeBtn").onclick=()=>applyTheme((document.documentElement.dataset.theme||"light")==="dark"?"light":"dark");
 try{ const savedTheme=ST.get("gpv-theme"); if(savedTheme==="light"||savedTheme==="dark") applyTheme(savedTheme); }catch(_){}
 // 视图页签
 document.querySelectorAll("#viewTabs .vtab").forEach(t=>t.onclick=()=>switchView(t.dataset.view));
+// 空态的入口卡片：导入 / 一键抓取 / 拖放区，全部复用顶栏已有动作
+document.addEventListener("click", e=>{
+  const b=e.target.closest("[data-empty]"); if(!b) return;
+  if(b.dataset.empty==="import"){ const fi=$("fileInput"); if(fi) fi.click(); }
+  else if(b.dataset.empty==="jst"){ const jb=$("btnJst"); if(jb) jb.click(); }
+});
 $("fileInput").onchange=e=>{
   const f=e.target.files[0]; if(!f) return;
   impHandleFile(f);
@@ -3298,8 +3349,8 @@ function chartSvg(series,opt){
     const d=String(m.date||"").slice(0,10), i=dmap.get(d);
     if(i==null||seen.has(d)) continue; seen.add(d);
     const xx=x(i).toFixed(1);
-    mk+=`<line x1="${xx}" y1="${T}" x2="${xx}" y2="${H0-B}" style="stroke:var(--accent)" stroke-width="1" stroke-dasharray="3 3" opacity=".65"><title>${H(d)} 调整：${H(m.label||"")}</title></line>`
-      +`<circle cx="${xx}" cy="${T-4}" r="2.4" style="fill:var(--accent)"/>`;
+    mk+=`<line x1="${xx}" y1="${T}" x2="${xx}" y2="${H0-B}" style="stroke:var(--amber)" stroke-width="1" stroke-dasharray="3 3" opacity=".65"><title>${H(d)} 调整：${H(m.label||"")}</title></line>`
+      +`<circle cx="${xx}" cy="${T-4}" r="2.4" style="fill:var(--amber)"/>`;
   }
   let lines="",dots="";
   for(const m of mets){
@@ -3380,8 +3431,13 @@ document.addEventListener("click",e=>{
   const act=b.dataset.act;
   if(act==="edit"){ openForm(r); }
   else if(act==="del"){
-    if(!confirm(`删除这条记录？\n${String(r.time||"").slice(0,16)} · ${r.title||r.product||""} · ${r.item||""}`)) return;
-    recList=recList.filter(x=>x!==r); saveRecs(); _ridx=null; toast("已删除"); refreshAll();
+    const idx=recList.indexOf(r);
+    const label=[String(r.time||"").slice(0,10), r.title||r.product||"", r.item||""].filter(Boolean).join(" · ");
+    recList=recList.filter(x=>x!==r); saveRecs(); _ridx=null; refreshAll();
+    toast(`已删除：${label}`, {kind:"warn", action:{label:"撤销", fn:()=>{
+      recList.splice(Math.max(0,Math.min(idx,recList.length)),0,r);
+      saveRecs(); _ridx=null; refreshAll(); toast("已恢复这条记录",{kind:"ok"});
+    }}});
   }
   else if(act==="toggle"){
     r.gstat=(r.gstat||"进行中")==="进行中"?"已完成":"进行中";
@@ -3815,7 +3871,7 @@ el("rmSave").addEventListener("click",()=>{
       planAdd(data);
     }
     closeForm(); renderPlanList();
-    toast(wasEdit?"计划已更新":"计划已保存");
+    toast(wasEdit?"计划已更新":"计划已保存","ok");
     return;
   }
   const wasEdit=!!editingId;
@@ -3829,7 +3885,7 @@ el("rmSave").addEventListener("click",()=>{
     recList.push(Object.assign({id:Date.now()+"_"+Math.random().toString(36).slice(2,7),createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()},data));
   }
   saveShopFromRec(data);
-  saveRecs(); _ridx=null; closeForm(); toast(wasEdit?"已更新":"已保存");
+  saveRecs(); _ridx=null; closeForm(); toast(wasEdit?"已更新":"已保存","ok");
   refreshAll();
 });
 el("rmToList").addEventListener("click",()=>{
@@ -3931,7 +3987,7 @@ function planRemove(id){
   if(!p) return;
   planList=planList.filter(x=>String(x.id)!==String(p.id));
   savePlans(); renderPlanList();
-  toast("计划已删除");
+  toast("计划已删除","warn");
 }
 
 /* ---------- 导出调整计划：手写 store-only ZIP 生成 xlsx（不引第三方库，单文件版同样可用） ---------- */
@@ -4097,22 +4153,22 @@ el("lgClearSelected").addEventListener("click",()=>{
 el("lgDeleteSelected").addEventListener("click",()=>{
   const selected=[...lgSelected].filter(key=>recList.some(r=>norm(r&&r.linkId)===key));
   const targets=recList.filter(r=>lgSelected.has(norm(r&&r.linkId)));
-  if(!selected.length||!targets.length) return toast("没有可删除的商品记录");
+  if(!selected.length||!targets.length) return toast("没有可删除的商品记录","warn");
   const details=selected.map(key=>{
     const records=targets.filter(r=>norm(r&&r.linkId)===key);
     const latest=records.slice().sort((a,b)=>String(b.time||"").localeCompare(String(a.time||"")))[0];
     return `${latest.title||latest.product||"未命名商品"}（ID ${latest.linkId}，${records.length} 条）`;
   });
-  const shown=details.slice(0,8).join("\n");
-  const more=details.length>8?`\n另有 ${details.length-8} 个商品`:"";
-  const message=`确定删除所选 ${selected.length} 个商品的全部 ${targets.length} 条调整记录？\n\n${shown}${more}\n\n删除范围包含当前时段、状态和结论筛选之外的历史记录，此操作无法撤销。`;
-  if(!confirm(message)) return;
+  const shown=details.slice(0,3).join("、")+(details.length>3?` 等 ${details.length} 个商品`:"");
+  const backup=recList.slice();
   recList=recList.filter(r=>!lgSelected.has(norm(r&&r.linkId)));
   lgSelected.clear();
   _ridx=null;
   saveRecs();
-  toast(`已删除 ${selected.length} 个商品的 ${targets.length} 条调整记录`);
   refreshAll();
+  toast(`已删除 ${selected.length} 个商品的 ${targets.length} 条调整记录（${shown}）`, {kind:"warn", action:{label:"撤销", fn:()=>{
+    recList=backup; _ridx=null; saveRecs(); refreshAll(); toast("已恢复本次删除的记录",{kind:"ok"});
+  }}});
 });
 el("lgVerdict").addEventListener("change",e=>{ lgVerdict=e.target.value; renderLedger(); });
 el("lgStatus").addEventListener("change",e=>{ lgStatus=e.target.value; renderLedger(); });
@@ -4293,6 +4349,8 @@ updateSortInfo();
       }catch(err){ console.error(err); toast("内嵌数据解析失败，请手动导入表格"); }
     }
   }).catch(e => console.error("[table] 恢复失败", e));
+  /* 没有任何数据时（也没内嵌样例）不显示分页条，避免空表格下面挂一排翻页按钮 */
+  if(!ROWS.length){ const p=$("pager"); if(p) p.style.display="none"; }
 })();
 
   /* ================= 以上为 index.html 原内联脚本 ================= */
