@@ -2759,7 +2759,8 @@ function vTableRows(rows){
   }
 
   /* 列裁剪：主体已经交代的信息不再重复 */
-  let cols=visibleCols.filter(c=>HEADERS.includes(c));
+  /* 记录页的明细表按原始表头顺序排，不吃明细表固定列把「图片/店铺款式编码」提前的顺序（v3.7.0） */
+  let cols=visibleCols.filter(c=>HEADERS.includes(c)).sort((a,b)=>HEADERS.indexOf(a)-HEADERS.indexOf(b));
   if(f.kind==="link"||f.kind==="title") cols=cols.filter(c=>c==="日期"||!["店铺名称","店铺款式编码","商品名称","图片"].includes(c));
   else if(f.kind==="cell") cols=cols.filter(c=>c!==f.col);
   else if(f.kind==="shop"||f.kind==="shopDay") cols=cols.filter(c=>c!=="店铺名称");
