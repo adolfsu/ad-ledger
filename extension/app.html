@@ -102,10 +102,11 @@ td .pct{color:var(--text2)}
 .bars-on td.bar.b-pos{--bar-c:color-mix(in srgb,var(--pos) 55%,transparent)}
 .bars-on td.bar.b-neg{--bar-c:color-mix(in srgb,var(--neg) 55%,transparent)}
 
-#mainTable tbody tr.is-loss > td{background-color:color-mix(in srgb,var(--neg) 6%,var(--bg))}
-html[data-theme="dark"] #mainTable tbody tr.is-loss > td{background-color:color-mix(in srgb,var(--neg) 12%,var(--bg))}
-#mainTable tbody tr.is-loss:hover > td{background-color:color-mix(in srgb,var(--neg) 10%,var(--bg))}
-html[data-theme="dark"] #mainTable tbody tr.is-loss:hover > td{background-color:color-mix(in srgb,var(--neg) 16%,var(--bg))}
+/* 亏损行底色：默认开，可在「视图设置」里关掉；关掉只是不铺底色，行首的负数和红色数字照旧 */
+#tableWrap.loss-on #mainTable tbody tr.is-loss > td{background-color:color-mix(in srgb,var(--neg) 6%,var(--bg))}
+html[data-theme="dark"] #tableWrap.loss-on #mainTable tbody tr.is-loss > td{background-color:color-mix(in srgb,var(--neg) 12%,var(--bg))}
+#tableWrap.loss-on #mainTable tbody tr.is-loss:hover > td{background-color:color-mix(in srgb,var(--neg) 10%,var(--bg))}
+html[data-theme="dark"] #tableWrap.loss-on #mainTable tbody tr.is-loss:hover > td{background-color:color-mix(in srgb,var(--neg) 16%,var(--bg))}
 
 #mainTable th.stk,#mainTable td.stk{position:sticky;z-index:2;background-color:var(--bg)}
 #mainTable thead th.stk{z-index:6;background-color:var(--th-bg)}
@@ -976,7 +977,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-02 v3.7.0：明细表加视图设置（数据条/行高）、亏损行底色、固定图片与链接ID列；图表悬停十字线且调整标记可跳转；海报墙筛选改胶囊；抓取与导入有进度反馈；移除诊断工具">v3.7.0</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-02 v3.7.1：亏损行底色并入视图设置（可关）；修抓取中点取消后进度胶囊不消失的问题（取消现在会真正中断后台跑批）。v3.7.0：明细表加视图设置（数据条/行高）、亏损行底色、固定图片与链接ID列；图表悬停十字线且调整标记可跳转；海报墙筛选改胶囊；抓取与导入有进度反馈；移除诊断工具">v3.7.1</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
     <button type="button" class="vtab on" data-view="detail" role="tab" aria-selected="true">📋 明细</button>
@@ -1153,6 +1154,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
   <div class="phead"><span>视图设置</span><button type="button" class="close" id="viewClose" style="width:24px;height:24px;border:none;background:none;color:var(--text2);cursor:pointer;font-size:15px" aria-label="关闭">✕</button></div>
   <div class="vset">
     <div class="vrow"><span>数据条</span><button type="button" class="sw" id="swBars" role="switch" aria-checked="false" aria-label="数据条"></button></div>
+    <div class="vrow"><span>亏损行底色</span><button type="button" class="sw" id="swLoss" role="switch" aria-checked="true" aria-label="亏损行底色"></button></div>
     <div class="vrow"><span>行高</span>
       <div class="viewtabs" id="densTabs">
         <button type="button" class="vtab" data-d="compact">紧凑</button>

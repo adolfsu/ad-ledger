@@ -453,6 +453,12 @@ const JST_TMP = "adledger_jst_file_v1";
 const JST_REPORT_URL = "https://ss.erp321.com/profit-report/goods-profit";
 const jstWait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/* 取消：页面点「取消」时置位，抓取流程在每个可中断点检查一次就抛错退出。
+ * 这样按钮、进度胶囊、后台循环三边同时收口，不会出现「界面关了后台还在跑」。 */
+let jstAbort = false;
+let jstRunning = false;
+function jstTick() { if (jstAbort) { const e = new Error("已取消"); e.canceled = true; throw e; } }
+
 /* done/total 可选：知道总页数时页面用它画确定进度条，不知道就转不确定动画 */
 function jstStep(text, done, total, rows) {
   try {
@@ -475,11 +481,13 @@ async function jstEnsureTab() {
   const t = await chrome.tabs.create({ url: JST_REPORT_URL, active: false });
   for (let i = 0; i < 60; i++) {
     await jstWait(500);
+    jstTick();
     let cur = null;
     try { cur = await chrome.tabs.get(t.id); } catch (_) { break; }
     if (cur && cur.status === "complete") break;
   }
   await jstWait(1500);   /* 再给页面的框架脚本和登录态一点时间 */
+  jstTick();
   return { id: t.id, created: true };
 }
 
@@ -495,6 +503,7 @@ async function jstEnsureScript(tabId) {
 async function jstCall(tabId, path, data, page) {
   let last = null;
   for (let i = 0; i < 14; i++) {
+    jstTick();
     try {
       const r = await chrome.tabs.sendMessage(tabId, { type: "jst:api", path: path, data: data, page: page });
       if (r) return r;
@@ -574,6 +583,7 @@ async function jstPull(tabId, cond) {
     jstStep("正在抓取 第 1/" + pages + " 页 · 已获取 " + got() + " 行", 1, pages, got());
     let done = 1;
     for (let p = 2; p <= pages; p += 3) {
+      jstTick();
       const batch = [];
       for (let q = p; q < Math.min(p + 3, pages + 1); q++) {
         batch.push(
@@ -588,6 +598,7 @@ async function jstPull(tabId, cond) {
         );
       }
       await Promise.all(batch);
+      jstTick();
       const cur = Math.min(done, pages);
       jstStep("正在抓取 第 " + cur + "/" + pages + " 页 · 已获取 " + got() + " 行", cur, pages, got());
     }
@@ -665,6 +676,7 @@ function jstByteHead(u8) {
 async function jstGrabFileBg(url) {
   let last = null;
   for (let i = 0; i < 4; i++) {
+    jstTick();
     if (i) await jstWait(1200 * i);
     try {
       const resp = await fetch(url, { credentials: "include", cache: "no-store" });
@@ -712,6 +724,7 @@ async function jstRun(cond) {
   const got = await jstEnsureTab();
   try {
     await jstEnsureScript(got.id);
+    jstTick();
 
     jstStep("查询本次数据量…");
     const q = await jstCall(got.id, "OrderSku/GetPFSkuV3List", { isAds: false, condition: cond });
@@ -740,6 +753,7 @@ async function jstRun(cond) {
 
     jstStep("等待服务端生成文件…");
     const got2 = await jstGrabFile(got.id, url);
+    jstTick();
     if (!got2.ok) {
       /* 文件取不回来就换一条路：直接分页查数据自己拼表，完全不依赖文件 */
       jstStep("文件取不回来，改为直接读取数据…");
@@ -935,7 +949,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (type === "jst:run") {
-    return reply(async () => jstRun(msg.condition), sendResponse);
+    return reply(async () => {
+      /* 上一次还没退出（比如刚点过取消）就先让它收尾，避免两轮抓取同时写同一份临时文件。
+       * 收尾期间不要清取消位，否则旧的一轮会以为自己没被取消。 */
+      for (let i = 0; i < 40 && jstRunning; i++) { jstAbort = true; await jstWait(50); }
+      if (jstRunning) throw new Error("上一次抓取还没退出，请刷新页面后重试");
+      jstAbort = false;
+      jstRunning = true;
+      try { return await jstRun(msg.condition); }
+      finally { jstRunning = false; }
+    }, sendResponse);
+  }
+
+  /* 页面点「取消」：置位后，抓取流程会在下一个可中断点抛错退出、关掉临时标签页 */
+  if (type === "jst:abort") {
+    jstAbort = true;
+    sendResponse({ ok: true });
+    return false;
   }
 
   return false;

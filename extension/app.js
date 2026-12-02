@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.7.0
+ *  版本：3.7.1
  */
 "use strict";
 
@@ -917,6 +917,19 @@ function jstBusy(on){
   const b = $("jstGo");
   if (b){ b.disabled = !!on; b.textContent = on ? "抓取中…" : "开始抓取并导入"; }
 }
+/* 每次抓取一个令牌。取消时令牌自增，进行中的那次 await 一落地就发现自己过期，直接安静退出，
+ * 不会再写状态、弹成功/失败提示，也不会再去取文件。 */
+let JST_RUN = 0;
+function jstCancelRun(){
+  if (!JSTUI.busy) return false;
+  JST_RUN++;
+  try { const p = chrome.runtime.sendMessage({ type: "jst:abort" }); if (p && p.catch) p.catch(()=>{}); } catch(e){}
+  jstBusy(false);
+  progress.end();
+  jstStatus("已取消抓取");
+  toast("已取消抓取", { kind: "warn" });
+  return true;
+}
 
 /* ---------- 界面 ---------- */
 function jstEnsureModal(){
@@ -959,7 +972,11 @@ function jstEnsureModal(){
     '</div>';
   document.body.appendChild(d);
 
-  const close = () => { d.classList.remove("show"); };
+  /* 抓取进行中点「取消 / ✕ / 遮罩」等于取消这次抓取：既关窗，也把后台跑批和进度胶囊一起收掉 */
+  const close = () => {
+    if (JSTUI.busy) jstCancelRun();
+    d.classList.remove("show");
+  };
   $("jstClose").onclick = close;
   $("jstCancel").onclick = close;
   d.addEventListener("click", e => { if (e.target === d) close(); });
@@ -1171,17 +1188,22 @@ async function jstGo(){
   const shops = Array.from(JSTUI.picked).filter(Boolean);
   if (!shops.length){ jstStatus("先选至少一个店铺", "err"); return; }
   const r0 = jstRange(JSTUI.dateMode, JSTUI.from, JSTUI.to);
+  const run = ++JST_RUN;
+  const stale = () => run !== JST_RUN;
   jstBusy(true);
   jstStatus("正在连接聚水潭…");
   progress.start("正在抓取");
   try {
     const cond = jstCond({ shops: shops, dateMode: JSTUI.dateMode, from: r0.a, to: r0.b, timeType: JSTUI.timeType });
     const r = await chrome.runtime.sendMessage({ type: "jst:run", condition: cond });
+    if (stale()) return;
     if (!r || !r.ok) throw new Error((r && r.msg) || "执行失败");
     jstStatus("已按" + (JSTUI.timeType === "send_date" ? "发货" : "支付") + "时间生成 " + r.count + " 行，正在取回文件…");
     const box = (await chrome.storage.local.get(JST_FILE_KEY))[JST_FILE_KEY];
+    if (stale()) return;
     if (!box) throw new Error("数据没有落到本地，请重试");
     await chrome.storage.local.remove(JST_FILE_KEY).catch(() => {});
+    if (stale()) return;
     if (box.kind === "rows" && Array.isArray(box.rows)){
       /* 直接取数通道：已经是二维表，跳过文件解析 */
       jstStatus("正在导入 " + (box.rows.length - 1) + " 行…");
@@ -1194,18 +1216,21 @@ async function jstGo(){
       jstStatus("正在解析并导入 " + Math.round(u8.length / 1024) + "KB…");
       await impHandleBuffer(box.name || r.name || "聚水潭导出.xlsx", u8.buffer, { auto: true });
     }
+    if (stale()) return;
     jstStatus("完成：" + r.count + " 行已导入", "ok");
     toast(`抓取完成，共 ${Number(r.count).toLocaleString()} 行`,{kind:"ok"});
     setTimeout(() => { const m = $("jstModal"); if (m) m.classList.remove("show"); }, 700);
   } catch (e){
+    /* 已经点过取消：错误提示统一由 jstCancelRun 给过，这里不要再报一次 */
+    if (stale()) return;
     console.error(e);
     const msg = String((e && e.message) || e);
     /* 文件取不回来但已经交给浏览器下载了：这不是失败，只是慢一步 */
     if (/已改用浏览器下载/.test(msg)) jstStatus(msg);
     else { jstStatus("失败：" + msg, "err"); toast("抓取失败：" + msg, {kind:"err"}); }
   } finally {
-    jstBusy(false);
-    progress.end();
+    /* 取消时 jstCancelRun 已经恢复过按钮并收掉胶囊；若期间又开了新一轮，也不要动它的状态 */
+    if (run === JST_RUN){ jstBusy(false); progress.end(); }
   }
 }
 
@@ -1545,7 +1570,7 @@ const BAR_COLS=["商品销售数据-商品销售金额(扣退)","利润-其中�
 const BAR_PN=new Set(["利润-经营利润","经营利润-占比"]);
 /* 视图偏好：真正的值在「偏好模块」里从 plb_prefs_v1 读出来赋给这两个变量；
  * 这里只做外层声明，因为 renderTable 在外层作用域，读不到那边的 prefs。 */
-let dataBars=false, density="normal";
+let dataBars=false, density="normal", lossTint=true;
 function pinCols(){
   const head=PIN_COLS.filter(c=>visibleCols.includes(c));
   if(!head.length) return;
@@ -3252,17 +3277,20 @@ try{ Object.assign(prefs, JSON.parse(ST.get(PREF_KEY)||"{}")); }catch(e){}
 const savePrefs=()=>{ try{ ST.set(PREF_KEY, JSON.stringify(prefs)); }catch(e){} };
 let winDays=[0,3,7,14,30].includes(prefs.win)?prefs.win:7;
 
-/* ---------- 视图设置：数据条 / 行高（v3.7.0）
+/* ---------- 视图设置：数据条 / 亏损行底色 / 行高（v3.7.0 起）
  * 存进已有的 plb_prefs_v1，不新增 localStorage 键，构建自检的调用计数因此不变。
- * 字段：dataBars(Boolean) / density("compact"|"normal") */
+ * 字段：dataBars(Boolean) / lossTint(Boolean) / density("compact"|"normal") */
 dataBars = prefs.dataBars === true;
+lossTint = prefs.lossTint !== false;
 density = prefs.density === "compact" ? "compact" : "normal";
-function viewPrefsSave(){ prefs.dataBars=dataBars; prefs.density=density; savePrefs(); }
+function viewPrefsSave(){ prefs.dataBars=dataBars; prefs.lossTint=lossTint; prefs.density=density; savePrefs(); }
 function applyViewPrefs(){
   const w=$("tableWrap"); if(!w) return;
   w.classList.toggle("bars-on",dataBars);
+  w.classList.toggle("loss-on",lossTint);
   w.classList.toggle("dense",density==="compact");
   const sw=$("swBars"); if(sw) sw.setAttribute("aria-checked",dataBars?"true":"false");
+  const sl=$("swLoss"); if(sl) sl.setAttribute("aria-checked",lossTint?"true":"false");
   const dt=$("densTabs");
   if(dt) dt.querySelectorAll(".vtab").forEach(x=>x.classList.toggle("on",x.dataset.d===density));
   if(ROWS.length) renderTable(); else requestAnimationFrame(syncSticky);
@@ -3278,6 +3306,7 @@ function hideViewPop(){ const p=$("viewPop"); if(p) p.style.display="none"; }
 $("btnView").onclick=e=>{ e.stopPropagation(); const p=$("viewPop"); if(p.style.display==="flex") hideViewPop(); else showViewPop(e.currentTarget); };
 $("viewClose").onclick=hideViewPop;
 $("swBars").onclick=()=>{ dataBars=!dataBars; viewPrefsSave(); applyViewPrefs(); };
+$("swLoss").onclick=()=>{ lossTint=!lossTint; viewPrefsSave(); applyViewPrefs(); };
 $("densTabs").onclick=e=>{ const t=e.target.closest(".vtab"); if(!t) return; density=t.dataset.d; viewPrefsSave(); applyViewPrefs(); };
 (function stickyBoot(){
   const w=$("tableWrap");
