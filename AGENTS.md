@@ -20,7 +20,7 @@
 - `extension/jst.js` 是「一键抓取」的接口代理（content script，只跑 `erp321.com` 顶层页）：在页面里发 `pf.erp321.com/WebApi/PF/*` 请求，带上登录 Cookie 并绕开 CORS 限制；`bg.js` 里 `jstShops()` / `jstRun()` 负责开页、编排、下载、落盘，页面侧对应 `jst:*` 消息与 `#jstModal` 面板。**接口条件结构是照抄页面真实请求的（字段顺序也一致），少一个字段后端就可能判非法，改之前先对照 `规划-一键筛选导出.md` 里的取证样本。**
 - 报表的「订单时间类型」只由条件里的 `dateFld` 决定：`pay_date`＝支付时间（默认）、`send_date`＝发货时间（与聚水潭开放接口 order 的 `send_date` 同名，比 `deliver_date` 之类可靠）。UI 在 `JST_TIMES` 里增删选项，`jstCond()` 用 `p.timeType` 取值，预设存 `timeType`、无预设时记在 `cfg.lastTime`。改这里**不要**动其它条件字段和顺序。
 - 构建脚本里 `localStorage` 调用数断言（`get=11 set=15 del=0`）是防漂移的：新增一处 `localStorage.getItem/setItem` 就要同步改这个数字。
-- `extension/probe.js` 是阶段 0 的临时诊断采集（`manifest.json` 里以 content script 注入，`all_frames`），`bg.js` 里有配套的 `probe:*` 消息与 `storage.session` 暂存。它是临时工具，正式功能落地后整块删除（连同 manifest 的 `content_scripts`）。
+- 诊断工具（`probe.js` / `probe-main.js` 与 `bg.js` 里的 `probe:*` 消息、`storage.session` 暂存）已于 **v3.7.0 移除**，取数只走 `jst.js`。以后要排查聚水潭请求，用 DevTools Network 或临时脚本，不要再往 `extension/` 里放常驻采集脚本。
 - 页面里的 `window.__imp = { file, buffer }` 是给 `import.js` 调用的导入入口，改导入逻辑时保持这个签名。
 - Excel 解析（`impReadXlsx` 等）在 `index.html` 里，靠浏览器原生 `DecompressionStream` 解 ZIP，不引入第三方库；单文件版同样可用。
 - 云同步数据键：`adlog_records_v2` / `adlog_shops_v1` / `adlog_linkimgs_v1` / `plb_prefs_v1`，配置与状态键：`adledger_sync_cfg_v1` / `adledger_sync_meta_v1`。改同步格式时升 `syncFormat` 并保留向后兼容。
@@ -46,5 +46,11 @@
 - **明细统计条**（v3.6.1 起）：`.stats` 是 flex 换行容器，卡片顺序固定为 净利润（`.stat-main`）→ 成交金额 → 推广费用 → 利润率 → 数据行数 → 商品成本 → 毛利润。涨跌行 `.stat-d` 只加在前四张卡上，由 `statPeriod()` / `rowsInPeriod()` / `statDelta()` 生成：周期取 `colFilters["日期"]` 的 daterange，上一周期是紧挨开始日之前同样天数；日期筛选不是区间时整行不输出。比率类一律先求和再相除，不对每行比率取平均。窄屏主卡独占整行靠 `.stats .stat.stat-main{flex-basis:100%}`，别写成 `.stat-main`（与 `.stats .stat` 同特异性会被覆盖）。
 - **明细条不放 ROI**（v3.6.1 定）：全站口径只有汇总表的「平衡投产」`calcRoi()` = `1 ÷ ((推广费+净利润)÷成交额)`，回答「投产比掉到多少开始亏」。别再往统计条加「销售额 ÷ 推广花费」的 ROAS 卡——两个比数同屏会差近一倍，容易被当成算错。要加就在卡片名上明确写 ROAS 并附公式说明。
 - **汇总页图表** `#sumChart` + `paintSumChart(rows, arr)`：按天用 `chartSvg()` 画净利润/推广花费双线，按店铺用 `.shop-bar` 的 HTML 条形，按链接不画；少于 2 天 / 少于 2 家店铺时连容器都不出现。`dailySeries` 与 `chartSvg` 定义在「调整记录模块」的闭包里，页面侧只能经 `window.__chart.series` / `window.__chart.svg` 调用；`chartSvg` 的 `opt.colors` 是新增的逐指标颜色覆盖，不传就走 `CHART_METS` 默认色。
+- **图表悬停**（v3.7.0 起）：`attachChartHover(host, series, marks)` 是唯一实现，经 `window.__chart.hover` 暴露。`chartSvg()` 会把绘图区上下边界、指标顺序、颜色、每个点的 x/y 写到 `<svg data-geo / data-mets / data-colors / data-pts>`，悬停只读这些属性，不重复算坐标。**每次 `chartSvg()` 渲染出新 svg 后都要重新调一次 hover**（旧 svg 被替换，绑在上面的监听会一起没）；不要往图表里加 `<title>`，会和浮动面板打架。
+- **调整标记点击**：`marks` 项需要 `{date,label,id,linkId}`，`chartSvg` 会在每个标记上盖一个 14px 宽的透明 `.ch-adj-hit`，点击走 `jumpToAdj(date, linkId)`（台账内）——按 id 定位，不要改成文字匹配。`chartSvg` 里的线、点都已 `pointer-events="none"`，只有那个矩形能点。
+- **视图设置**（v3.7.0 起）：`prefs.dataBars`（布尔）+ `prefs.density`（`compact`/`normal`），存 `plb_prefs_v1`，**没有独立 localStorage 键**，所以构建自检仍是 `get=11 set=15 del=0`。`applyViewPrefs()` 是唯一出口（切 class + 更新开关 aria + 重渲染），别直接改 `tableWrap` 的 class。
+- **固定列**：`PIN_COLS` 决定哪几列固定在最左（图片、店铺款式编码），`pinCols()` 负责把顺序摆正。`.stk` 的 `left` **一律由 `syncSticky()` 量 `offsetWidth` 累加得出**，不许写死；渲染、显示列变化、行高切换、窗口 resize 后都要重算。拼 class 时注意 `stkCls()` 返回带前导空格的字符串，别再 `.trim()` 后拼到 `clickable` 后面（会变成 `clickablestk`，固定失效）。
+- **海报墙筛选胶囊**（v3.7.0 起）：`.fchip` 只是外壳，「结论」「状态」必须保留原生 `<select>` 透明叠层，键盘和 `change` 事件才不受影响；「时段」是胶囊包住原三段按钮，「店铺」是胶囊按钮 + 原多选面板。文字与 `on` 态统一由 `paintLgFilters()` 维护，重置按钮的显隐也在里面。
+- **进度胶囊**：`progress.start(text)` / `progress.update({done,total,text})` / `progress.end()`。300ms 内结束不显示，`total` 传 `null` 走不确定动画。耗时流程必须用 `try/finally` 保证 `end()` 被调用，否则胶囊会一直挂在页面上。
 - **视图页签是 `<button role="tab">`**（v3.6.0 起）：`#viewTabs` 带 `role="tablist"`，切视图统一走 `paintViewTabs(v)`，class 和 `aria-selected` 一起改；`button.vtab` 的外观重置用零优先级的 `:where()` 写在 `.vtab` 规则之前，否则会盖掉现有皮肤。汇总页分组、台账时段里的 `.vtab` 仍是 `<span>`，不要顺手改。
 - 涨跌语义色用 `--pos` / `--neg`（浅色 #248a3d / #d70015，深色 #30d158 / #ff453a），不要用 `#34c759` 这类亮绿，白底对比度不够。`--text3` 浅色为 `#6e6e73`，改动前先算对比度。

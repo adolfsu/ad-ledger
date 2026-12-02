@@ -443,34 +443,6 @@ async function ensureDevice() {
   return id;
 }
 
-/* ---------------- 诊断采集（阶段 0 · 临时工具，可整体删除） ---------------- */
-/* 内容脚本把页面上的请求记录发过来，按标签页暂存在 storage.session（关浏览器即清）。
- * 只在用户点「保存诊断文件」时读出去拼 JSON，不上传、不参与云同步。 */
-const PROBE_KEY = "adledger_probe_v1";
-const PROBE_MAX = 800;
-
-function probeArea() {
-  try {
-    if (chrome.storage && chrome.storage.session) return chrome.storage.session;
-  } catch (_) {}
-  return chrome.storage.local;
-}
-async function probeAll() {
-  try { return (await probeArea().get(PROBE_KEY))[PROBE_KEY] || {}; } catch (e) { return {}; }
-}
-async function probeSave(all) {
-  try { await probeArea().set({ [PROBE_KEY]: all }); } catch (e) {}
-}
-
-/* 报表有可能整个在 iframe 里，所以每个框架各存一份 DOM 快照，保存时一起带走 */
-const PROBE_DOM_KEY = "adledger_probe_dom_v1";
-async function probeDomAll() {
-  try { return (await probeArea().get(PROBE_DOM_KEY))[PROBE_DOM_KEY] || {}; } catch (e) { return {}; }
-}
-async function probeDomSave(all) {
-  try { await probeArea().set({ [PROBE_DOM_KEY]: all }); } catch (e) {}
-}
-
 /* ---------------- 聚水潭接口直连（一键抓取） ----------------
  * 流程：找到/打开一个已登录的利润报表页 → 让页面脚本替我们发请求
  *   GetShopDrop（店铺清单） / GetPFSkuV3List（行数） / ExprotPfSkuV3PfNew（拿下载地址）
@@ -481,9 +453,14 @@ const JST_TMP = "adledger_jst_file_v1";
 const JST_REPORT_URL = "https://ss.erp321.com/profit-report/goods-profit";
 const jstWait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function jstStep(text) {
+/* done/total 可选：知道总页数时页面用它画确定进度条，不知道就转不确定动画 */
+function jstStep(text, done, total, rows) {
   try {
-    const p = chrome.runtime.sendMessage({ type: "jst:progress", text: text });
+    const msg = { type: "jst:progress", text: text };
+    if (done != null) msg.done = done;
+    if (total != null) msg.total = total;
+    if (rows != null) msg.rows = rows;
+    const p = chrome.runtime.sendMessage(msg);
     if (p && p.catch) p.catch(() => {});
   } catch (_) {}
 }
@@ -593,7 +570,8 @@ async function jstPull(tabId, cond) {
   list.forEach((it) => rows.push(flds.map((f) => jstCell(it[f]))));
 
   if (pages > 1) {
-    jstStep("分页读取 1/" + pages + "…");
+    const got = () => Math.max(0, rows.length - 1);
+    jstStep("正在抓取 第 1/" + pages + " 页 · 已获取 " + got() + " 行", 1, pages, got());
     let done = 1;
     for (let p = 2; p <= pages; p += 3) {
       const batch = [];
@@ -610,7 +588,8 @@ async function jstPull(tabId, cond) {
         );
       }
       await Promise.all(batch);
-      jstStep("已读取 " + done + "/" + pages + " 页…");
+      const cur = Math.min(done, pages);
+      jstStep("正在抓取 第 " + cur + "/" + pages + " 页 · 已获取 " + got() + " 行", cur, pages, got());
     }
   }
 
@@ -957,75 +936,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (type === "jst:run") {
     return reply(async () => jstRun(msg.condition), sendResponse);
-  }
-
-  if (type === "probe:need-main") {
-    const tabId = sender && sender.tab && sender.tab.id;
-    if (tabId == null) return false;
-    return reply(async () => {
-      try {
-        if (chrome.scripting && chrome.scripting.executeScript) {
-          await chrome.scripting.executeScript({
-            target: { tabId: tabId, allFrames: true },
-            world: "MAIN",
-            files: ["probe-main.js"]
-          });
-        }
-      } catch (e) {
-        return { ok: false, msg: String((e && e.message) || e) };
-      }
-      return { ok: true };
-    }, sendResponse);
-  }
-
-  if (type === "probe:snap-request") {
-    const tabId = sender && sender.tab && sender.tab.id;
-    if (tabId == null) return false;
-    return reply(async () => {
-      try { await chrome.tabs.sendMessage(tabId, { type: "probe:snap" }); } catch (e) {}
-      return { ok: true };
-    }, sendResponse);
-  }
-
-  if (type === "probe:dom") {
-    const tabId = sender && sender.tab && sender.tab.id;
-    if (tabId == null) return false;
-    return reply(async () => {
-      const all = await probeDomAll();
-      const k = String(tabId);
-      const url = String(msg.url || "").slice(0, 300);
-      const arr = (all[k] || []).filter((d) => !(d.url === url && d.top === !!msg.top));
-      arr.push({ top: !!msg.top, url: url, at: Date.now(), dom: msg.dom || {} });
-      all[k] = arr.slice(-10);
-      await probeDomSave(all);
-      return { ok: true, n: all[k].length };
-    }, sendResponse);
-  }
-
-  if (type === "probe:log" || type === "probe:dump" || type === "probe:clear") {
-    const tabId = sender && sender.tab && sender.tab.id;
-    if (tabId == null) return false;
-    return reply(async () => {
-      const all = await probeAll();
-      const k = String(tabId);
-      if (type === "probe:clear") {
-        delete all[k];
-        await probeSave(all);
-        const doms = await probeDomAll();
-        delete doms[k];
-        await probeDomSave(doms);
-        return { ok: true, recs: [], doms: [] };
-      }
-      if (type === "probe:log") {
-        const add = Array.isArray(msg.recs) ? msg.recs : [];
-        const arr = (all[k] || []).concat(add);
-        all[k] = arr.slice(-PROBE_MAX);
-        await probeSave(all);
-        return { ok: true, n: all[k].length };
-      }
-      const doms = (await probeDomAll())[k] || [];
-      return { ok: true, recs: all[k] || [], doms: doms };
-    }, sendResponse);
   }
 
   return false;

@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.6.1
+ *  版本：3.7.0
  */
 "use strict";
 
@@ -760,26 +760,42 @@ function impCommit(){
 }
 
 /* ---------- 一入口：按扩展名分流 ---------- */
+/* 三个阶段之间让出一次主线程，进度文字才画得出来（解析是同步的，会卡住渲染） */
+const impYield = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
 async function impHandleBuffer(name, buf, opts){
   const nm = String(name || "");
-  if (/\.(xlsx|xlsm)$/i.test(nm)){
-    const sheets = await impReadXlsx(buf);
-    if (!sheets.length) throw new Error("文件里没有可读的工作表");
-    const s = sheets.find(x => x.rows.length > 1) || sheets[0];
-    impOpenTable(nm, s.rows, s.name, !!(opts && opts.auto));
-    return;
+  progress.start("正在读取文件…");
+  try {
+    await impYield();
+    if (/\.(xlsx|xlsm)$/i.test(nm)){
+      progress.update({ text: "正在解析表格…", total: null });
+      await impYield();
+      const sheets = await impReadXlsx(buf);
+      if (!sheets.length) throw new Error("文件里没有可读的工作表");
+      const s = sheets.find(x => x.rows.length > 1) || sheets[0];
+      progress.update({ text: "正在整理数据…", total: null });
+      await impYield();
+      impOpenTable(nm, s.rows, s.name, !!(opts && opts.auto));
+      return;
+    }
+    progress.update({ text: "正在解析表格…", total: null });
+    await impYield();
+    /* 文本类（csv/txt）：UTF-8 优先，出现乱码再按 GBK 解一次 */
+    let text = new TextDecoder("utf-8").decode(buf);
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    if (/\uFFFD/.test(text.slice(0, 3000))){
+      try { text = new TextDecoder("gbk").decode(buf); } catch (e){}
+    }
+    const raw = parseCSV(text);
+    if (raw.length < 2) throw new Error("文件为空或格式不正确");
+    const head = (raw[0] || []).map(h => String(h == null ? "" : h).trim());
+    progress.update({ text: "正在整理数据…", total: null });
+    await impYield();
+    if (IMP_TARGETS.every(f => head.includes(f))){ loadCSVText(text, nm || "CSV"); return; }
+    impOpenTable(nm, raw, "");
+  } finally {
+    progress.end();
   }
-  /* 文本类（csv/txt）：UTF-8 优先，出现乱码再按 GBK 解一次 */
-  let text = new TextDecoder("utf-8").decode(buf);
-  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
-  if (/\uFFFD/.test(text.slice(0, 3000))){
-    try { text = new TextDecoder("gbk").decode(buf); } catch (e){}
-  }
-  const raw = parseCSV(text);
-  if (raw.length < 2) throw new Error("文件为空或格式不正确");
-  const head = (raw[0] || []).map(h => String(h == null ? "" : h).trim());
-  if (IMP_TARGETS.every(f => head.includes(f))){ loadCSVText(text, nm || "CSV"); return; }
-  impOpenTable(nm, raw, "");
 }
 
 async function impHandleFile(file){
@@ -899,7 +915,7 @@ function jstStatus(text, kind){
 function jstBusy(on){
   JSTUI.busy = !!on;
   const b = $("jstGo");
-  if (b){ b.disabled = !!on; b.textContent = on ? "正在抓取…" : "开始抓取并导入"; }
+  if (b){ b.disabled = !!on; b.textContent = on ? "抓取中…" : "开始抓取并导入"; }
 }
 
 /* ---------- 界面 ---------- */
@@ -1157,6 +1173,7 @@ async function jstGo(){
   const r0 = jstRange(JSTUI.dateMode, JSTUI.from, JSTUI.to);
   jstBusy(true);
   jstStatus("正在连接聚水潭…");
+  progress.start("正在抓取");
   try {
     const cond = jstCond({ shops: shops, dateMode: JSTUI.dateMode, from: r0.a, to: r0.b, timeType: JSTUI.timeType });
     const r = await chrome.runtime.sendMessage({ type: "jst:run", condition: cond });
@@ -1178,15 +1195,17 @@ async function jstGo(){
       await impHandleBuffer(box.name || r.name || "聚水潭导出.xlsx", u8.buffer, { auto: true });
     }
     jstStatus("完成：" + r.count + " 行已导入", "ok");
+    toast(`抓取完成，共 ${Number(r.count).toLocaleString()} 行`,{kind:"ok"});
     setTimeout(() => { const m = $("jstModal"); if (m) m.classList.remove("show"); }, 700);
   } catch (e){
     console.error(e);
     const msg = String((e && e.message) || e);
     /* 文件取不回来但已经交给浏览器下载了：这不是失败，只是慢一步 */
     if (/已改用浏览器下载/.test(msg)) jstStatus(msg);
-    else jstStatus("失败：" + msg, "err");
+    else { jstStatus("失败：" + msg, "err"); toast("抓取失败：" + msg, {kind:"err"}); }
   } finally {
     jstBusy(false);
+    progress.end();
   }
 }
 
@@ -1214,12 +1233,57 @@ function jstOpen(){
   btn.onclick = jstOpen;
   try {
     chrome.runtime.onMessage.addListener(function (m){
-      if (m && m.type === "jst:progress" && $("jstModal") && $("jstModal").classList.contains("show")) jstStatus(m.text);
+      if (!m || m.type !== "jst:progress") return;
+      if ($("jstModal") && $("jstModal").classList.contains("show")) jstStatus(m.text);
+      if (!JSTUI.busy) return;
+      if (m.total != null) progress.update({ done: m.done, total: m.total, text: m.text });
+      else progress.update({ text: m.text, total: null });
     });
   } catch (e){}
 })();
 
 /* ================= 工具 ================= */
+/* 进度胶囊：同一时间只有一个；start() 后等 300ms 才显示，短操作不会闪一下 */
+const progress=(function(){
+  const box=$("prog"), txt=$("progText"), bar=$("progBar");
+  const fill=bar?bar.querySelector("i"):null;
+  let timer=null, visible=false;
+  function place(){
+    if(!box) return;
+    const t=document.querySelector(".toast.show");
+    if(t){
+      const r=t.getBoundingClientRect();
+      box.style.bottom=Math.max(24,Math.round(innerHeight-r.top+8))+"px";
+    }else box.style.bottom="24px";
+  }
+  function show(){ if(!box) return; visible=true; box.hidden=false; place(); }
+  function hide(){ visible=false; if(box) box.hidden=true; }
+  return {
+    start(text){
+      if(txt) txt.textContent=text||"正在处理…";
+      if(bar) bar.classList.add("indet");
+      if(fill) fill.style.width="35%";
+      if(timer){ clearTimeout(timer); timer=null; }
+      if(visible) place();
+      else timer=setTimeout(()=>{ timer=null; show(); },300);
+    },
+    update(o){
+      o=o||{};
+      if(o.text!=null&&txt) txt.textContent=o.text;
+      const total=o.total==null?null:Number(o.total);
+      const done=Number(o.done)||0;
+      if(bar&&fill){
+        if(total&&total>0){ bar.classList.remove("indet"); fill.style.width=Math.max(0,Math.min(100,done/total*100))+"%"; }
+        else { bar.classList.add("indet"); fill.style.width="35%"; }
+      }
+      if(visible) place();
+    },
+    end(){
+      if(timer){ clearTimeout(timer); timer=null; }
+      hide();
+    }
+  };
+})();
 function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m])); }
 function isDateStr(v){ return /^\d{4}-\d{1,2}(-\d{1,2})?/.test(String(v).trim()); }
 /* 通用比较器：日期列强制按字符串比较，避免 parseFloat 把 "2026-11-04" 截成 2026 导致同年日期全相等 */
@@ -1474,18 +1538,63 @@ function setColWidth(col,w){
   const dt=document.querySelector("#dBody table");
   if(dt&&dt.style.tableLayout==="fixed") dt.style.width=Math.max(sumColWidths(), dt.parentElement.clientWidth)+"px";
 }
+/* 固定在最左的列：图片 → 店铺款式编码 → 其余保持原顺序（v3.7.0） */
+const PIN_COLS=["图片","店铺款式编码"];
+/* 带数据条的列：成交金额 / 推广费用 / 净利润 / 利润率 */
+const BAR_COLS=["商品销售数据-商品销售金额(扣退)","利润-其中：推广费","利润-经营利润","经营利润-占比"];
+const BAR_PN=new Set(["利润-经营利润","经营利润-占比"]);
+/* 视图偏好：真正的值在「偏好模块」里从 plb_prefs_v1 读出来赋给这两个变量；
+ * 这里只做外层声明，因为 renderTable 在外层作用域，读不到那边的 prefs。 */
+let dataBars=false, density="normal";
+function pinCols(){
+  const head=PIN_COLS.filter(c=>visibleCols.includes(c));
+  if(!head.length) return;
+  const next=head.concat(visibleCols.filter(c=>!PIN_COLS.includes(c)));
+  if(next.join("\u0001")!==visibleCols.join("\u0001")) visibleCols=next;
+}
+/* 固定列的 left 不写死：累加前一列的实际宽度，渲染 / 改列 / 改行高 / 改窗口后都要重算 */
+function syncSticky(){
+  const tbl=$("mainTable"); if(!tbl) return;
+  const ths=[...tbl.querySelectorAll("thead th")];
+  let x=0; const placed=[];
+  ths.forEach((th,i)=>{
+    if(!th.classList.contains("stk")) return;
+    th.style.left=x+"px";
+    placed.push([i,x]);
+    x+=th.offsetWidth;
+  });
+  if(!placed.length) return;
+  tbl.querySelectorAll("tbody tr, tfoot tr").forEach(tr=>{
+    placed.forEach(([i,l])=>{ const td=tr.children[i]; if(td) td.style.left=l+"px"; });
+  });
+}
+
 function renderTable(){
   const thead=$("thead"), tbody=$("tbody"), table=$("mainTable");
+  pinCols();
   applyTableLayout();
   if(!ROWS.length){ table.classList.add("hidden"); $("emptyState").classList.remove("hidden"); $("pager").style.display="none"; $("statsBar").style.display="none"; return; }
   table.classList.remove("hidden"); $("emptyState").classList.add("hidden"); $("pager").style.display="flex"; $("statsBar").style.display="flex";
+
+  /* 数据条基准取当前筛选的全部行（不是当前页），翻页比例才不变 */
+  const barMax={};
+  if(dataBars){
+    for(const c of BAR_COLS){
+      let mx=0;
+      for(const r of filtered){ const n=Math.abs(toNum(r[c])); if(!isNaN(n)&&n>mx) mx=n; }
+      barMax[c]=mx;
+    }
+  }
+  const stkCols=PIN_COLS.filter(c=>visibleCols.includes(c));
+  const stkLast=stkCols[stkCols.length-1];
+  const stkCls=c=>stkCols.includes(c)?(" stk"+(c===stkLast?" stk-last":"")):"";
 
   let h="<tr>";
   for(const c of visibleCols){
     const arrow = sort.col===c ? `<span class="arrow">${sort.dir>0?"▲":"▼"}</span>` : `<span class="arrow" style="opacity:.25">⇅</span>`;
     const fon = colFilters[c] ? " on" : "";
     const isNum = MONEY_COLS.has(c)||PCT_COLS.has(c);
-    h+=`<th class="${isNum?"num":""}" data-col="${esc(c)}" draggable="true" title="拖动调整列顺序 / 点击排序"><span class="hwrap"><span class="ctitle" title="${esc(c)}">${dispName(c)}</span>${arrow}<span class="ficon${fon}" data-f="${esc(c)}" title="筛选">▾</span></span><span class="rz" data-rz="${esc(c)}" title="拖动调整列宽"></span></th>`;
+    h+=`<th class="${((isNum?"num":"")+stkCls(c)).trim()}" data-col="${esc(c)}" draggable="true" title="拖动调整列顺序 / 点击排序"><span class="hwrap"><span class="ctitle" title="${esc(c)}">${dispName(c)}</span>${arrow}<span class="ficon${fon}" data-f="${esc(c)}" title="筛选">▾</span></span><span class="rz" data-rz="${esc(c)}" title="拖动调整列宽"></span></th>`;
   }
   h+=`<th class="rec-th" title="该链接最近一次投放调整；点击查看时间线与效果对比"><span class="hwrap"><span>调整记录</span></span></th>`;
   h+="</tr>";
@@ -1499,22 +1608,34 @@ function renderTable(){
   let b="";
   for(const r of rows){
     const dmk=(typeof adjDateMark==="function")?adjDateMark(r["店铺款式编码"],r["日期"],true):"";
-    b+= dmk?'<tr class="has-adj">':"<tr>";
+    const pv=toNum(r["利润-经营利润"]);
+    const loss=!isNaN(pv)&&pv<0;          /* 净利润为 0 或空不算亏损 */
+    const trCls=[dmk?"has-adj":"",loss?"is-loss":""].filter(Boolean).join(" ");
+    b+=trCls?`<tr class="${trCls}">`:"<tr>";
     for(const c of visibleCols){
       const v=r[c]??"";
+      const cellStk=stkCls(c);          /* 带前导空格，和 numCls 拼接才不会黏成一个类 */
       if(c==="图片"){
-        b+= v? `<td><img class="thumb" src="${esc(v)}" loading="lazy" data-img="${esc(v)}" data-imgfail="thumb"></td>`
-             : `<td><div class="thumb-ph">无图</div></td>`;
+        b+= v? `<td class="${cellStk}"><img class="thumb" src="${esc(v)}" loading="lazy" data-img="${esc(v)}" data-imgfail="thumb"></td>`
+             : `<td class="${cellStk}"><div class="thumb-ph">无图</div></td>`;
         continue;
       }
       const numCls = MONEY_COLS.has(c)||PCT_COLS.has(c) ? " num":"";
+      let barCls="", barAttr="";
+      if(dataBars&&BAR_COLS.includes(c)){
+        barCls=" bar";
+        const n=toNum(v);
+        if(BAR_PN.has(c)) barCls+= (n>=0?" b-pos":" b-neg");
+        const mx=barMax[c]||0, abs=Math.abs(n);
+        if(mx>0&&!isNaN(n)&&abs>0) barAttr=` style="--w:${(abs/mx*100).toFixed(1)}%"`;
+      }
       let inner;
       if(MONEY_COLS.has(c)) inner=`<span class="${moneyCls(v)}">${fmtMoney(v)}</span>`;
       else if(PCT_COLS.has(c)) inner=`<span class="pct">${fmtPct(v)}</span>`;
       else inner=esc(v)+(COPY_COLS.has(c)&&v?`<span class="cpy" data-cpy="${esc(v)}" title="点击复制">⧉</span>`:"");
       if(dmk&&c==="日期") inner+=dmk;
       const click = CLICK_COLS.has(c)&&v ? " clickable" : "";
-      b+=`<td class="${numCls}${click}"${CLICK_COLS.has(c)?` data-clickcol="${esc(c)}" data-clickval="${esc(v)}"`:""}>${inner}</td>`;
+      b+=`<td class="${(numCls+click+cellStk+barCls).trim()}"${barAttr}${CLICK_COLS.has(c)?` data-clickcol="${esc(c)}" data-clickval="${esc(v)}"`:""}>${inner}</td>`;
     }
     b+=(typeof recCellHtml==="function"?recCellHtml(r):"<td></td>");
     b+="</tr>";
@@ -1527,11 +1648,13 @@ function renderTable(){
   visibleCols.forEach((c,idx)=>{
     const numCls = MONEY_COLS.has(c)||PCT_COLS.has(c) ? " num":"";
     const label = idx===0 ? `<span class="sumlabel">汇总（${t.count.toLocaleString()} 行）</span>` : totalCell(c,t);
-    f+=`<td class="${numCls}">${label}</td>`;
+    f+=`<td class="${(numCls+stkCls(c)).trim()}">${label}</td>`;
   });
   f+=`<td class="rec-foot"></td>`;
   f+=`</tr>`;
   $("tfoot").innerHTML=f;
+  /* 列宽要等布局稳定才量得准 */
+  requestAnimationFrame(syncSticky);
 }
 
 function renderPager(){
@@ -1859,6 +1982,7 @@ function switchView(v){
   $("dateCtrl").classList.toggle("hidden",detail);
   $("dateSumTableWrap").classList.toggle("hidden",detail);
   if(!detail) renderDateSummary();
+  if(typeof paintLgFilters==="function") paintLgFilters();
 }
 
 function aggregateBy(rows,keyCol){
@@ -2026,6 +2150,11 @@ function paintSumChart(rows,arr){
   }
   box.innerHTML=html;
   box.classList.toggle("hidden",!html);
+  /* 汇总页没有调整标记，只挂悬停 */
+  if(html&&dateGroup==="date"&&CH&&CH.hover){
+    const host=box.querySelector(".sum-chart-svg");
+    if(host) CH.hover(host, CH.series(rows), []);
+  }
 }
 /* 分组维度切换 */
 document.querySelectorAll("#dateGroupTabs .vtab").forEach(t=>t.onclick=()=>{
@@ -2364,7 +2493,12 @@ function renderV(){
   }
   if(V.view==="chart"){
     const CH=window.__chart;
-    $("dBody").innerHTML=`<div class="dchart">${CH.svg(CH.series(rows),{marks:CH.marks(V),h:320})}</div>`;
+    const _s=CH.series(rows), _mk=CH.marks(V);
+    $("dBody").innerHTML=`<div class="dchart">${CH.svg(_s,{marks:_mk,h:320})}</div>`;
+    if(CH.hover){
+      const host=$("dBody").querySelector(".dchart");
+      if(host) CH.hover(host,_s,_mk);
+    }
     return;
   }
   if(!rows.length){
@@ -3015,6 +3149,7 @@ let fpopPressed=false;   // mousedown 时是否按在筛选弹窗内（日历重
 document.addEventListener("mousedown",e=>{ fpopPressed=!!e.target.closest("#fpop"); });
 document.addEventListener("click",e=>{
   if(!e.target.closest("#colPop")&&!e.target.closest("#btnCols")) hideColPop();
+  if(!e.target.closest("#viewPop")&&!e.target.closest("#btnView")) hideViewPop();
   const fp=document.getElementById("fpop");
   if(fp&&!fpopPressed&&!fp.contains(e.target)&&!e.target.closest(".ficon")) fp.remove();
 });
@@ -3115,6 +3250,40 @@ let prefs={win:7};
 try{ Object.assign(prefs, JSON.parse(ST.get(PREF_KEY)||"{}")); }catch(e){}
 const savePrefs=()=>{ try{ ST.set(PREF_KEY, JSON.stringify(prefs)); }catch(e){} };
 let winDays=[0,3,7,14,30].includes(prefs.win)?prefs.win:7;
+
+/* ---------- 视图设置：数据条 / 行高（v3.7.0）
+ * 存进已有的 plb_prefs_v1，不新增 localStorage 键，构建自检的调用计数因此不变。
+ * 字段：dataBars(Boolean) / density("compact"|"normal") */
+dataBars = prefs.dataBars === true;
+density = prefs.density === "compact" ? "compact" : "normal";
+function viewPrefsSave(){ prefs.dataBars=dataBars; prefs.density=density; savePrefs(); }
+function applyViewPrefs(){
+  const w=$("tableWrap"); if(!w) return;
+  w.classList.toggle("bars-on",dataBars);
+  w.classList.toggle("dense",density==="compact");
+  const sw=$("swBars"); if(sw) sw.setAttribute("aria-checked",dataBars?"true":"false");
+  const dt=$("densTabs");
+  if(dt) dt.querySelectorAll(".vtab").forEach(x=>x.classList.toggle("on",x.dataset.d===density));
+  if(ROWS.length) renderTable(); else requestAnimationFrame(syncSticky);
+}
+function showViewPop(anchor){
+  const pop=$("viewPop"); if(!pop) return;
+  pop.style.display="flex";
+  const r=anchor.getBoundingClientRect();
+  let left=r.left-200; if(left<8) left=8;
+  pop.style.left=left+"px"; pop.style.top=Math.min(r.bottom+6,innerHeight-260)+"px";
+}
+function hideViewPop(){ const p=$("viewPop"); if(p) p.style.display="none"; }
+$("btnView").onclick=e=>{ e.stopPropagation(); const p=$("viewPop"); if(p.style.display==="flex") hideViewPop(); else showViewPop(e.currentTarget); };
+$("viewClose").onclick=hideViewPop;
+$("swBars").onclick=()=>{ dataBars=!dataBars; viewPrefsSave(); applyViewPrefs(); };
+$("densTabs").onclick=e=>{ const t=e.target.closest(".vtab"); if(!t) return; density=t.dataset.d; viewPrefsSave(); applyViewPrefs(); };
+(function stickyBoot(){
+  const w=$("tableWrap");
+  if(w) w.addEventListener("scroll",()=>{ w.classList.toggle("scrolled-x", w.scrollLeft>0); },{passive:true});
+  window.addEventListener("resize",()=>requestAnimationFrame(syncSticky));
+})();
+applyViewPrefs();
 
 /* ---------- 索引 ---------- */
 let _ridx=null, _pidx=null, _pkey="";
@@ -3468,32 +3637,143 @@ function chartSvg(series,opt){
   for(const m of marks){
     const d=String(m.date||"").slice(0,10), i=dmap.get(d);
     if(i==null||seen.has(d)) continue; seen.add(d);
-    const xx=x(i).toFixed(1);
-    mk+=`<line x1="${xx}" y1="${T}" x2="${xx}" y2="${H0-B}" style="stroke:var(--amber)" stroke-width="1" stroke-dasharray="3 3" opacity=".65"><title>${H(d)} 调整：${H(m.label||"")}</title></line>`
-      +`<circle cx="${xx}" cy="${T-4}" r="2.4" style="fill:var(--amber)"/>`;
+    const xx=+x(i).toFixed(1);
+    mk+=`<line x1="${xx}" y1="${T}" x2="${xx}" y2="${H0-B}" style="stroke:var(--amber)" stroke-width="1" stroke-dasharray="3 3" opacity=".65" pointer-events="none"/>`
+      +`<circle cx="${xx}" cy="${T-4}" r="2.4" style="fill:var(--amber)" pointer-events="none"/>`
+      +`<rect class="ch-adj-hit" x="${xx-7}" y="${T}" width="14" height="${H0-B-T}" fill="transparent" data-adj-date="${H(d)}" style="cursor:pointer"/>`;
   }
   let lines="",dots="";
   for(const m of mets){
     const yf=m.axis===2?yR:yL;
     const pts=series.map((p,i)=>`${x(i).toFixed(1)},${yf(p[m.k]).toFixed(1)}`).join(" ");
     const dash=m.k==="ad"?' stroke-dasharray="4 3" opacity=".9"':"";
-    lines+=`<polyline points="${pts}" fill="none" style="stroke:${m.color}" stroke-width="${m.k==="prof"?1.9:1.5}"${dash}/>`;
+    lines+=`<polyline points="${pts}" fill="none" style="stroke:${m.color}" stroke-width="${m.k==="prof"?1.9:1.5}"${dash} pointer-events="none"/>`;
   }
   if(n<=48){
     for(const m of mets){
       const yf=m.axis===2?yR:yL;
       series.forEach((p,i)=>{
-        const tip=`${p.date}｜`+mets.map(mm=>`${mm.label} ${mm.f(p[mm.k])}`).join("｜");
-        dots+=`<circle cx="${x(i).toFixed(1)}" cy="${yf(p[m.k]).toFixed(1)}" r="2.2" style="fill:${m.color}"><title>${H(tip)}</title></circle>`;
+        dots+=`<circle cx="${x(i).toFixed(1)}" cy="${yf(p[m.k]).toFixed(1)}" r="2.2" style="fill:${m.color}" pointer-events="none"/>`;
       });
     }
   }
-  return `<svg viewBox="0 0 ${W} ${H0}" role="img">${g}${xl}${mk}${lines}${dots}</svg>`;
+  /* 悬停要用：绘图区上下边界、指标顺序与颜色、每个点的 x 与各指标 y */
+  const ptArr=series.map((p,i)=>[+x(i).toFixed(1),...mets.map(m=>+((m.axis===2?yR:yL)(p[m.k])).toFixed(1))]);
+  return `<svg viewBox="0 0 ${W} ${H0}" role="img" data-geo="${T},${H0-B}" data-mets="${mets.map(m=>m.k).join(",")}" data-colors="${mets.map(m=>m.color).join(",")}" data-pts='${JSON.stringify(ptArr)}'>${g}${xl}${mk}${lines}${dots}</svg>`;
+}
+
+/* ================= 图表悬停：十字线 + 浮动面板（v3.7.0） ================= */
+const CH_WEEK="日一二三四五六";
+/* 图上没画、但在面板里补充显示的指标，顺序固定 */
+const CH_SUPP=[
+  ["amt","成交金额",v=>fmtMoney(v)],
+  ["ad","推广费用",v=>fmtMoney(v)],
+  ["prof","净利润",v=>fmtMoney(v)],
+  ["pr","利润率",v=>isNaN(v)?"—":v.toFixed(1)+"%"],
+  ["roi","平衡投产",v=>isNaN(v)?"—":v.toFixed(2)]
+];
+function attachChartHover(host, series, marks){
+  if(!host||!series||series.length<2) return;
+  const svg=host.querySelector("svg"); if(!svg) return;
+  let pts; try{ pts=JSON.parse(svg.dataset.pts||"[]"); }catch(e){ return; }
+  if(!pts.length) return;
+  const mets=(svg.dataset.mets||"").split(",").filter(Boolean);
+  const colors=(svg.dataset.colors||"").split(",");
+  const geo=(svg.dataset.geo||"16,230").split(",").map(Number);
+  const T=geo[0]||0, B=geo[1]||0;
+  const NS="http://www.w3.org/2000/svg";
+
+  const cross=document.createElementNS(NS,"g");
+  cross.setAttribute("pointer-events","none");
+  cross.style.display="none";
+  const line=document.createElementNS(NS,"line");
+  line.setAttribute("y1",T); line.setAttribute("y2",B);
+  line.style.stroke="var(--text3)"; line.style.strokeWidth="1"; line.style.strokeDasharray="3 3";
+  cross.appendChild(line);
+  const dotEls=mets.map((k,j)=>{
+    const c=document.createElementNS(NS,"circle");
+    c.setAttribute("r","3.5"); c.setAttribute("stroke-width","2");
+    c.style.fill=colors[j]||"var(--accent)"; c.style.stroke="var(--panel)";
+    cross.appendChild(c); return c;
+  });
+  svg.appendChild(cross);
+
+  let tip=host.querySelector(".ch-tip");
+  if(!tip){ tip=document.createElement("div"); tip.className="ch-tip"; host.appendChild(tip); }
+  tip.style.display="none";
+
+  const markMap=new Map();
+  for(const m of marks||[]){
+    const d=String(m.date||"").slice(0,10); if(!d) continue;
+    if(!markMap.has(d)) markMap.set(d,[]);
+    markMap.get(d).push(m);
+  }
+
+  host.onmousemove=e=>{
+    const r=svg.getBoundingClientRect(); if(!r.width) return;
+    const vbW=svg.viewBox.baseVal.width||r.width;
+    const mx=(e.clientX-r.left)/r.width*vbW;
+    let bi=0, bd=Infinity;
+    for(let i=0;i<pts.length;i++){ const dd=Math.abs(pts[i][0]-mx); if(dd<bd){ bd=dd; bi=i; } }
+    const px=pts[bi][0], p=series[bi]||{};
+    cross.style.display="";
+    line.setAttribute("x1",px); line.setAttribute("x2",px);
+    dotEls.forEach((c,j)=>{ c.setAttribute("cx",px); c.setAttribute("cy",pts[bi][j+1]); });
+
+    const dt=new Date(String(p.date||"")+"T00:00:00");
+    const wd=isNaN(dt.getTime())?"":" 周"+CH_WEEK[dt.getDay()];
+    let h=`<div class="hd">${String(p.date||"").slice(5)}${wd}</div>`;
+    mets.forEach((m,j)=>{
+      const meta=CHART_MET_MAP[m]; if(!meta) return;
+      h+=`<div class="r"><span><i class="dot" style="background:${colors[j]||meta.color}"></i>${meta.label}</span><b>${meta.f(p[m])}</b></div>`;
+    });
+    const pr=p.amt?p.prof/p.amt*100:NaN;
+    const vals={amt:p.amt,ad:p.ad,prof:p.prof,pr:pr,roi:p.roi};
+    const extra=CH_SUPP.filter(([k])=>!mets.includes(k)&&vals[k]!==undefined&&!isNaN(vals[k]));
+    if(extra.length){
+      h+="<hr>";
+      for(const [k,label,f] of extra) h+=`<div class="r"><span>${label}</span><b>${f(vals[k])}</b></div>`;
+    }
+    const dayMarks=markMap.get(String(p.date||""))||[];
+    if(dayMarks.length){
+      h+=`<hr><div class="r adj"><span>调整 ${dayMarks.length} 条</span></div>`;
+      dayMarks.slice(0,3).forEach(m=>{
+        const t=String(m.label||"调整");
+        h+=`<div class="r adjtxt"><span>${H(t.length>24?t.slice(0,23)+"…":t)}</span></div>`;
+      });
+      if(dayMarks.length>3) h+=`<div class="r hint"><span>还有 ${dayMarks.length-3} 条</span></div>`;
+      h+=`<div class="r hint"><span>点击图上的琥珀标记查看</span></div>`;
+    }
+    tip.innerHTML=h;
+    tip.style.display="block";
+    const hr=host.getBoundingClientRect();
+    const mouseX=e.clientX-hr.left, mouseY=e.clientY-hr.top;
+    const tw=tip.offsetWidth, th=tip.offsetHeight;
+    let x=mouseX+12;
+    if(x+tw>hr.width-4) x=mouseX-12-tw;
+    if(x<4) x=4;
+    let y=mouseY-th-12;
+    if(y<4) y=mouseY+12;
+    if(y+th>hr.height-4) y=Math.max(4,hr.height-4-th);
+    tip.style.left=x+"px"; tip.style.top=y+"px";
+  };
+  host.onmouseleave=()=>{
+    cross.style.display="none";
+    tip.style.display="none";
+  };
+  /* C2：只有透明矩形响应点击，点完跳到台账对应链接 */
+  svg.addEventListener("click",e=>{
+    const hit=e.target&&e.target.closest?e.target.closest(".ch-adj-hit"):null;
+    if(!hit) return;
+    e.stopPropagation();
+    const day=hit.dataset.adjDate;
+    const arr=markMap.get(day)||[];
+    jumpToAdj(day, arr[0]?arr[0].linkId:"");
+  });
 }
 
 /* ---------- 卡片 ---------- */
-function mc(label,a,b,f,pp){
-  let d;
+function mc(label,a,b,f,pp){  let d;
   if(pp){ d=(isNaN(a)||isNaN(b))?null:(b-a)*100; }
   else { d=(isNaN(a)||isNaN(b)||!a)?null:(b-a)/Math.abs(a)*100; }
   const cls=d==null?"":d>0.5?"up":d<-0.5?"down":"";
@@ -3620,6 +3900,33 @@ function pwCardHtml(g){
     </div>
   </div>`;
 }
+/* C2：从图表上的调整标记跳到台账里对应的链接（按 id 定位，不用文字匹配） */
+function jumpToAdj(date, linkId){
+  const d=String(date||"").slice(0,10);
+  const key=norm(linkId);
+  const dayList=recList.filter(r=>String(r.time||"").slice(0,10)===d);
+  const hit=key?dayList.filter(r=>norm(r.linkId)===key):dayList;
+  if(!hit.length){ toast("这条调整记录已不存在",{kind:"warn"}); return; }
+  try{ closeDrawer(); }catch(e){}
+  switchView("ledger");
+  /* 台账默认只看近30天，不放开时段就可能看不到目标记录 */
+  lgRange="all"; lgShops=new Set(); lgVerdict=""; lgStatus=""; lgKw="";
+  const rg=el("lgRange"); if(rg) rg.querySelectorAll(".vtab").forEach(x=>x.classList.toggle("on",x.dataset.r==="all"));
+  const vd=el("lgVerdict"), st=el("lgStatus"), se=el("lgSearch");
+  if(vd) vd.value=""; if(st) st.value=""; if(se) se.value="";
+  paintLgShopBtn(); paintLgFilters(); renderLedger();
+  const lk=String(hit[0].linkId||"");
+  const card=[...el("lgList").querySelectorAll("[data-lk]")].find(c=>c.dataset.lk===lk);
+  if(card){
+    card.scrollIntoView({block:"center",behavior:"smooth"});
+    card.classList.remove("flash");
+    void card.offsetWidth;
+    card.classList.add("flash");
+    setTimeout(()=>card.classList.remove("flash"),2000);
+  }
+  toast(`已定位到 ${hit.length} 条调整记录`);
+}
+
 /* 点卡片打开该链接的趋势面板（图片区走灯箱放大） */
 document.addEventListener("click",e=>{
   if(e.target.closest(".pw-select")) return;
@@ -4237,7 +4544,7 @@ el("lgRange").addEventListener("click",e=>{
   const t=e.target.closest(".vtab"); if(!t) return;
   lgRange=t.dataset.r;
   el("lgRange").querySelectorAll(".vtab").forEach(x=>x.classList.toggle("on",x===t));
-  renderLedger();
+  paintLgFilters(); renderLedger();
 });
 el("lgShopBtn").addEventListener("click",()=>{
   const cnt={};
@@ -4245,14 +4552,37 @@ el("lgShopBtn").addEventListener("click",()=>{
   const items=Object.keys(cnt).sort((a,b)=>a.localeCompare(b,"zh")).map(s=>({value:s,label:s,count:cnt[s]}));
   if(!items.length) return toast("还没有带店铺的记录");
   mpOpen({title:"筛选店铺（可多选）",items,sel:lgShops,anchor:"#lgShopBtn",onOk:sel=>{
-    lgShops=new Set(sel); paintLgShopBtn(); renderLedger();
+    lgShops=new Set(sel); paintLgShopBtn(); paintLgFilters(); renderLedger();
   }});
 });
 function paintLgShopBtn(){
   const b=el("lgShopBtn"); if(!b) return;
-  if(!lgShops.size){ b.textContent="🏪 全部店铺"; b.classList.remove("primary"); }
-  else { b.textContent=`🏪 ${lgShops.size} 个店铺`; b.classList.add("primary"); }
+  const v=b.querySelector(".fchip-v");
+  if(v) v.textContent = lgShops.size ? `${lgShops.size} 个店铺` : "全部店铺";
+  b.title = lgShops.size ? `已筛选 ${lgShops.size} 个店铺，点击修改` : "勾选一个或多个店铺，只看这些店铺的记录";
 }
+/* 胶囊当前值 / on 态 / 重置按钮：初次渲染、切筛选项、代码重置都要调 */
+function paintLgFilters(){
+  const one=(chipId,selId)=>{
+    const chip=el(chipId), sel=el(selId); if(!chip||!sel) return;
+    const v=chip.querySelector(".fchip-v");
+    const on=!!sel.value;
+    if(v){ const o=sel.options[sel.selectedIndex]; v.textContent=on?((o&&o.text)||""):"全部"; }
+    chip.classList.toggle("on",on);
+  };
+  one("lgVerdictChip","lgVerdict");
+  one("lgStatusChip","lgStatus");
+  const rc=el("lgRangeChip");
+  if(rc) rc.classList.toggle("on", lgRange!=="30");
+  const anyOn = lgRange!=="30" || lgShops.size>0 || !!el("lgVerdict").value || !!el("lgStatus").value || !!el("lgSearch").value;
+  const rb=el("lgReset"); if(rb) rb.classList.toggle("hidden",!anyOn);
+}
+el("lgReset").addEventListener("click",()=>{
+  lgRange="30"; lgShops=new Set(); lgVerdict=""; lgStatus=""; lgKw="";
+  el("lgRange").querySelectorAll(".vtab").forEach(x=>x.classList.toggle("on",x.dataset.r==="30"));
+  el("lgVerdict").value=""; el("lgStatus").value=""; el("lgSearch").value="";
+  paintLgShopBtn(); paintLgFilters(); renderLedger();
+});
 el("lgList").addEventListener("change",e=>{
   const input=e.target.closest("input[data-lg-select]"); if(!input) return;
   const key=norm(input.dataset.lgSelect); if(!key) return;
@@ -4290,12 +4620,14 @@ el("lgDeleteSelected").addEventListener("click",()=>{
     recList=backup; _ridx=null; saveRecs(); refreshAll(); toast("已恢复本次删除的记录",{kind:"ok"});
   }}});
 });
-el("lgVerdict").addEventListener("change",e=>{ lgVerdict=e.target.value; renderLedger(); });
-el("lgStatus").addEventListener("change",e=>{ lgStatus=e.target.value; renderLedger(); });
+el("lgVerdict").addEventListener("change",e=>{ lgVerdict=e.target.value; paintLgFilters(); renderLedger(); });
+el("lgStatus").addEventListener("change",e=>{ lgStatus=e.target.value; paintLgFilters(); renderLedger(); });
 let lgTimer=null;
-el("lgSearch").addEventListener("input",e=>{ clearTimeout(lgTimer); lgTimer=setTimeout(()=>{ lgKw=e.target.value; renderLedger(); },200); });
+el("lgSearch").addEventListener("input",e=>{ clearTimeout(lgTimer); paintLgFilters(); lgTimer=setTimeout(()=>{ lgKw=e.target.value; renderLedger(); },200); });
 document.addEventListener("keydown",e=>{
   if(e.key!=="Escape") return;
+  const vp=el("viewPop"); if(vp&&vp.style.display==="flex"){ hideViewPop(); return; }
+  const cp=el("colPop"); if(cp&&cp.style.display==="flex"){ hideColPop(); return; }
   if(el("recModal").classList.contains("show")){ closeForm(); return; }
   if(el("planModal").classList.contains("show")){ closePlans(); return; }
 });
@@ -4399,7 +4731,7 @@ function refreshAll(){
 
 /* 折线图上要标记的调整日：链接主体→该链接记录；店铺主体→该店铺所有链接的记录 */
 function vChartMarks(){
-  const one=r=>({date:String(r.time||"").slice(0,10),label:r.item||r.plan||"调整"});
+  const one=r=>({date:String(r.time||"").slice(0,10),label:r.item||r.plan||"调整",id:r.id,linkId:r.linkId});
   const id=(typeof vAdjId==="function")?vAdjId():"";
   if(id) return recsOf(id).map(one);
   const f=(typeof vTop==="function")?vTop():null;
@@ -4412,6 +4744,7 @@ function vChartMarks(){
 window.__chart={
   series:dailySeries,
   svg:chartSvg,
+  hover:attachChartHover,
   chips:()=>metChipsHtml(chartMets()),
   marks:()=>vChartMarks()
 };
