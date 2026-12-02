@@ -501,8 +501,8 @@ button,input,select,textarea{font:inherit}
 .stat-d.down{color:var(--neg)}
 .stat-d.flat{color:var(--text3)}
 @media(max-width:520px){
-  .stats .stat-main{flex-basis:100%}
   .stats .stat{flex-basis:calc(50% - 5px)}
+  .stats .stat.stat-main{flex-basis:100%}
 }
 .stat{flex:0 0 auto;min-width:145px;padding:12px 16px;border:1px solid var(--border);border-radius:15px;background:var(--panel);box-shadow:0 3px 12px rgba(25,35,50,.035)}
 .stat:first-child{padding-left:16px}
@@ -893,7 +893,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-02 v3.6.0：明细条新增 ROI/利润率与较上期涨跌、净利润改主卡片；汇总页加每日趋势图与店铺占比条；视图页签改 button 并补 aria；辅助文字色提对比度">v3.6.0</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-02 v3.6.1：明细统计条撤掉 ROI 卡（与汇总表平衡投产口径不同，避免混淆），保留利润率与较上期涨跌">v3.6.1</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
     <button type="button" class="vtab on" data-view="detail" role="tab" aria-selected="true">📋 明细</button>

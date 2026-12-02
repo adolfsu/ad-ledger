@@ -500,8 +500,8 @@ button,input,select,textarea{font:inherit}
 .stat-d.down{color:var(--neg)}
 .stat-d.flat{color:var(--text3)}
 @media(max-width:520px){
-  .stats .stat-main{flex-basis:100%}
   .stats .stat{flex-basis:calc(50% - 5px)}
+  .stats .stat.stat-main{flex-basis:100%}
 }
 .stat{flex:0 0 auto;min-width:145px;padding:12px 16px;border:1px solid var(--border);border-radius:15px;background:var(--panel);box-shadow:0 3px 12px rgba(25,35,50,.035)}
 .stat:first-child{padding-left:16px}
@@ -891,7 +891,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-02 v3.6.0：明细条新增 ROI/利润率与较上期涨跌、净利润改主卡片；汇总页加每日趋势图与店铺占比条；视图页签改 button 并补 aria；辅助文字色提对比度">v3.6.0</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-02 v3.6.1：明细统计条撤掉 ROI 卡（与汇总表平衡投产口径不同，避免混淆），保留利润率与较上期涨跌">v3.6.1</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
     <button type="button" class="vtab on" data-view="detail" role="tab" aria-selected="true">📋 明细</button>
@@ -2520,14 +2520,11 @@ function sumForStats(rows){
   }
   return t;
 }
-/* 投产比：销售额 ÷ 推广花费；分母为 0 时无意义 */
-function calcRoas(amount,ad){ return ad>0 ? amount/ad : NaN; }
-function fmtRoiVal(v){ return isNaN(v)?"—":v.toFixed(2); }
 function fmtRateVal(v){ return isNaN(v)?"—":v.toFixed(1)+"%"; }
-/* 涨跌行：kind = money(百分比) / roi(差值) / rate(pp)；neutral=true 时不分好坏，只留箭头 */
+/* 涨跌行：kind = money(百分比) / rate(pp)；neutral=true 时不分好坏，只留箭头 */
 function statDelta(kind,cur,prev,per,neutral){
   if(!per) return null;
-  const pv=kind==="roi"?fmtRoiVal(prev):kind==="rate"?fmtRateVal(prev):fmtMoney(prev);
+  const pv=kind==="rate"?fmtRateVal(prev):fmtMoney(prev);
   const tip=`上期 ${per.pa.slice(5)}~${per.pb.slice(5)}：${pv}`;
   const noPrev={txt:"—",cls:"flat",tip:"上一周期无数据"};
   let d;
@@ -2538,12 +2535,9 @@ function statDelta(kind,cur,prev,per,neutral){
     if(isNaN(cur)||isNaN(prev)) return noPrev;
     d=cur-prev;
   }
-  const eps=kind==="roi"?0.005:0.05;
-  if(Math.abs(d)<eps) return {txt:"持平",cls:"flat",tip:tip};
+  if(Math.abs(d)<0.05) return {txt:"持平",cls:"flat",tip:tip};
   const up=d>0, arrow=up?"▲":"▼";
-  const txt=kind==="rate"?`${arrow} ${Math.abs(d).toFixed(1)}pp`
-    :kind==="roi"?`${arrow} ${Math.abs(d).toFixed(2)}`
-    :`${arrow} ${Math.abs(d).toFixed(1)}%`;
+  const txt=kind==="rate"?`${arrow} ${Math.abs(d).toFixed(1)}pp`:`${arrow} ${Math.abs(d).toFixed(1)}%`;
   return {txt:txt, cls:neutral?"flat":(up?"up":"down"), tip:tip};
 }
 
@@ -2551,7 +2545,6 @@ function renderStats(){
   const t=sumForStats(filtered);
   const per=statPeriod();
   const pt=per?sumForStats(rowsInPeriod(per.pa,per.pb)):null;
-  const roi=calcRoas(t.sm,t.ad), proi=pt?calcRoas(pt.sm,pt.ad):NaN;
   const rate=t.sm?t.pf/t.sm*100:NaN, prate=(pt&&pt.sm)?pt.pf/pt.sm*100:NaN;
   /* d 为 null 时连 .stat-d 一起不输出，不留空行 */
   const f=(label,text,cls,d,main)=>{
@@ -2562,7 +2555,6 @@ function renderStats(){
     f("净利润合计",fmtMoney(t.pf),t.pf>=0?"pos":"neg",statDelta("money",t.pf,pt?pt.pf:0,per),true)+
     f("成交金额合计",fmtMoney(t.sm),"",statDelta("money",t.sm,pt?pt.sm:0,per))+
     (t.hasAd?f("推广费用合计",fmtMoney(t.ad),"",statDelta("money",t.ad,pt?pt.ad:0,per,true)):"")+
-    (t.hasAd?f("ROI",fmtRoiVal(roi),"",statDelta("roi",roi,proi,per)):"")+
     f("利润率",fmtRateVal(rate),"",statDelta("rate",rate,prate,per))+
     f("数据行数",t.count.toLocaleString(),"",null)+
     f("商品成本合计",fmtMoney(t.sc),"",null)+

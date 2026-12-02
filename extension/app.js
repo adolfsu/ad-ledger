@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.6.0
+ *  版本：3.6.1
  */
 "use strict";
 
@@ -1386,14 +1386,11 @@ function sumForStats(rows){
   }
   return t;
 }
-/* 投产比：销售额 ÷ 推广花费；分母为 0 时无意义 */
-function calcRoas(amount,ad){ return ad>0 ? amount/ad : NaN; }
-function fmtRoiVal(v){ return isNaN(v)?"—":v.toFixed(2); }
 function fmtRateVal(v){ return isNaN(v)?"—":v.toFixed(1)+"%"; }
-/* 涨跌行：kind = money(百分比) / roi(差值) / rate(pp)；neutral=true 时不分好坏，只留箭头 */
+/* 涨跌行：kind = money(百分比) / rate(pp)；neutral=true 时不分好坏，只留箭头 */
 function statDelta(kind,cur,prev,per,neutral){
   if(!per) return null;
-  const pv=kind==="roi"?fmtRoiVal(prev):kind==="rate"?fmtRateVal(prev):fmtMoney(prev);
+  const pv=kind==="rate"?fmtRateVal(prev):fmtMoney(prev);
   const tip=`上期 ${per.pa.slice(5)}~${per.pb.slice(5)}：${pv}`;
   const noPrev={txt:"—",cls:"flat",tip:"上一周期无数据"};
   let d;
@@ -1404,12 +1401,9 @@ function statDelta(kind,cur,prev,per,neutral){
     if(isNaN(cur)||isNaN(prev)) return noPrev;
     d=cur-prev;
   }
-  const eps=kind==="roi"?0.005:0.05;
-  if(Math.abs(d)<eps) return {txt:"持平",cls:"flat",tip:tip};
+  if(Math.abs(d)<0.05) return {txt:"持平",cls:"flat",tip:tip};
   const up=d>0, arrow=up?"▲":"▼";
-  const txt=kind==="rate"?`${arrow} ${Math.abs(d).toFixed(1)}pp`
-    :kind==="roi"?`${arrow} ${Math.abs(d).toFixed(2)}`
-    :`${arrow} ${Math.abs(d).toFixed(1)}%`;
+  const txt=kind==="rate"?`${arrow} ${Math.abs(d).toFixed(1)}pp`:`${arrow} ${Math.abs(d).toFixed(1)}%`;
   return {txt:txt, cls:neutral?"flat":(up?"up":"down"), tip:tip};
 }
 
@@ -1417,7 +1411,6 @@ function renderStats(){
   const t=sumForStats(filtered);
   const per=statPeriod();
   const pt=per?sumForStats(rowsInPeriod(per.pa,per.pb)):null;
-  const roi=calcRoas(t.sm,t.ad), proi=pt?calcRoas(pt.sm,pt.ad):NaN;
   const rate=t.sm?t.pf/t.sm*100:NaN, prate=(pt&&pt.sm)?pt.pf/pt.sm*100:NaN;
   /* d 为 null 时连 .stat-d 一起不输出，不留空行 */
   const f=(label,text,cls,d,main)=>{
@@ -1428,7 +1421,6 @@ function renderStats(){
     f("净利润合计",fmtMoney(t.pf),t.pf>=0?"pos":"neg",statDelta("money",t.pf,pt?pt.pf:0,per),true)+
     f("成交金额合计",fmtMoney(t.sm),"",statDelta("money",t.sm,pt?pt.sm:0,per))+
     (t.hasAd?f("推广费用合计",fmtMoney(t.ad),"",statDelta("money",t.ad,pt?pt.ad:0,per,true)):"")+
-    (t.hasAd?f("ROI",fmtRoiVal(roi),"",statDelta("roi",roi,proi,per)):"")+
     f("利润率",fmtRateVal(rate),"",statDelta("rate",rate,prate,per))+
     f("数据行数",t.count.toLocaleString(),"",null)+
     f("商品成本合计",fmtMoney(t.sc),"",null)+
@@ -2000,12 +1992,14 @@ function renderDateSummary(){
 function paintSumChart(rows,arr){
   const box=$("sumChart"); if(!box) return;
   const CH=window.__chart;
+  /* 量一下自身内容宽度（先摘掉 hidden，否则 clientWidth 是 0），图按这个宽度出，高度才真是 180 */
+  box.classList.remove("hidden");
+  const innerW=Math.max(320,Math.round((box.clientWidth||936)-28));
   let html="";
   if(rows&&dateGroup==="date"&&CH){
     const series=CH.series(rows);            /* 已按日期升序 */
     if(series.length>=2){
-      const host=$("dateSumTableWrap");
-      const w=Math.max(320,Math.round(((host&&host.clientWidth)||908)-28));
+      const w=innerW;
       html=`<div class="sum-chart-title">每日净利润与推广花费</div>`
         +`<div class="sum-chart-svg">${CH.svg(series,{metrics:["prof","ad"],h:180,w:w,colors:{prof:"var(--accent)",ad:"var(--text3)"}})}</div>`
         +`<div class="sum-chart-legend"><span><i style="background:var(--accent)"></i>净利润</span><span><i style="background:var(--text3)"></i>推广花费</span></div>`;

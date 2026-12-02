@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "投放利润看板",
-  "version": "3.6.0",
+  "version": "3.6.1",
   "description": "付费投放调整记录 + 利润联动看板，支持坚果云 WebDAV 云同步与聚水潭导出文件自动读取。",
   "permissions": [
     "storage",
