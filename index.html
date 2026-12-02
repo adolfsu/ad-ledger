@@ -56,7 +56,8 @@ body{background:var(--bg);color:var(--text);font-family:"Segoe UI","Microsoft Ya
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 
 /* ===== 统计条 ===== */
-.stats{display:flex;gap:0;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--border);overflow-x:auto;flex-shrink:0}
+/* 统计条：flex 换行，卡片宽度自适应容器（原来是横向滚动不换行） */
+.stats{display:flex;flex-wrap:wrap;gap:10px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--border);flex-shrink:0}
 .stat{padding:0 22px;border-right:1px solid var(--border);min-width:130px}
 .stat:first-child{padding-left:4px}
 .stat:last-child{border-right:none}
@@ -97,6 +98,9 @@ tfoot td .neg{color:var(--red)}
 
 /* ===== 视图切换 & 汇总视图 ===== */
 .viewtabs{display:flex;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;padding:2px;gap:2px}
+/* 视图页签是 button：先用零优先级 :where() 把浏览器默认外观抹平，皮肤仍交给下面的 .vtab 规则 */
+:where(button.vtab){font:inherit;color:inherit;background:none;border:0;margin:0;padding:0;cursor:pointer}
+button.vtab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .vtab{padding:5px 12px;font-size:var(--fs-sm);border-radius:5px;cursor:pointer;color:var(--text2);white-space:nowrap;user-select:none}
 .vtab:hover{color:var(--text)}
 .vtab.on{background:var(--accent2);color:#fff;font-weight:600}
@@ -427,8 +431,10 @@ tbody tr.has-adj>td:first-child{box-shadow:inset 2px 0 0 var(--amber)}
 :root{
   color-scheme:light;
   --bg:#f5f5f7; --panel:rgba(255,255,255,.88); --panel2:#f0f0f2; --border:rgba(29,29,31,.07); --border2:rgba(29,29,31,.11);
-  --text:#1d1d1f; --text2:#626269; --text3:#86868b;
+  --text:#1d1d1f; --text2:#626269; --text3:#6e6e73;
   --accent:#007aff; --accent2:#007aff; --green:#248a3d; --red:#d70015;
+  /* 涨跌专用色（比 --green/--red 的亮色在白底上更清楚，#34c759 那类对比度只有 2.2:1） */
+  --pos:#248a3d; --neg:#d70015; --fs-hero:28px;
   --th-bg:rgba(250,250,252,.94); --td-border:rgba(29,29,31,.065); --row-hover:#f6f8fb; --foot-bg:#f2f3f5;
   --thumb-bg:#f0f0f2; --thumb-tx:#86868b; --soft:#e8f2ff; --soft-tx:#0066cc;
   --hover:#e9edf3; --hover2:#f3f5f8; --drag:#dceaff;
@@ -441,6 +447,7 @@ html[data-theme="dark"]{
   --bg:#111216; --panel:rgba(30,31,36,.9); --panel2:#25262c; --border:rgba(255,255,255,.08); --border2:rgba(255,255,255,.13);
   --text:#f5f5f7; --text2:#b2b2ba; --text3:#85858e;
   --accent:#0a84ff; --accent2:#0a84ff; --green:#30d158; --red:#ff453a;
+  --pos:#30d158; --neg:#ff453a;
   --th-bg:rgba(35,36,42,.96); --td-border:rgba(255,255,255,.07); --row-hover:#24262c; --foot-bg:#202127;
   --thumb-bg:#292a30; --thumb-tx:#85858e; --soft:#172a40; --soft-tx:#8ec5ff;
   --hover:#303139; --hover2:#292a31; --drag:#243b57;
@@ -481,6 +488,21 @@ button,input,select,textarea{font:inherit}
 .searchbox input:focus,.detailbar input:focus,.sumctrl input:focus,.dtools input:focus{border-color:color-mix(in srgb,var(--accent) 58%,white);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 12%,transparent)}
 .sortinfo{background:transparent;border:0;padding:0 2px;color:var(--text3)}
 .stats,.lc-stats{gap:10px;padding:14px 22px 12px;background:transparent;border:0;scrollbar-width:thin}
+/* 明细页统计条：卡片按容器宽度均分换行；净利润是主卡片，占 1.6 份宽 */
+.stats{flex-wrap:wrap;overflow:visible}
+.stats .stat{flex:1 1 130px;min-width:0}
+.stats .stat-main{flex:1.6 1 240px;border-left:3px solid var(--pos)}
+.stats .stat-main.neg{border-left-color:var(--neg)}
+.stats .stat-main .val{font-size:var(--fs-hero);font-weight:600;line-height:1.15}
+.stats .stat-main.neg .val{color:var(--neg)}
+.stat-d{margin-top:4px;font-size:var(--fs-xs);font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat-d.up{color:var(--pos)}
+.stat-d.down{color:var(--neg)}
+.stat-d.flat{color:var(--text3)}
+@media(max-width:520px){
+  .stats .stat-main{flex-basis:100%}
+  .stats .stat{flex-basis:calc(50% - 5px)}
+}
 .stat{flex:0 0 auto;min-width:145px;padding:12px 16px;border:1px solid var(--border);border-radius:15px;background:var(--panel);box-shadow:0 3px 12px rgba(25,35,50,.035)}
 .stat:first-child{padding-left:16px}
 .stat:last-child{border-right:1px solid var(--border)}
@@ -499,6 +521,21 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 .sumctrl{margin:10px 22px 12px;padding:12px 16px;gap:9px;border:1px solid var(--border);border-radius:16px;background:color-mix(in srgb,var(--panel) 88%,transparent);box-shadow:0 4px 16px rgba(25,35,50,.035);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
 .sumctrl .lbl{font-size:var(--fs-sm);color:var(--text3)}
 .sumtable{margin:0 22px 10px;border:1px solid var(--border);border-radius:18px;background:var(--panel);box-shadow:0 6px 24px rgba(25,35,50,.045)}
+/* 汇总页图表：夹在 .sumctrl 与汇总表格之间，边距/圆角/底色跟 .sumctrl 对齐 */
+.sum-chart{margin:0 22px 10px;padding:12px 14px;border-radius:16px;background:color-mix(in srgb,var(--panel) 88%,transparent);flex:0 0 auto}
+.sum-chart-title{font-size:var(--fs-sm);color:var(--text2);margin-bottom:8px}
+.sum-chart-svg svg{display:block;width:100%;height:auto}
+.sum-chart-legend{display:flex;gap:14px;margin-top:8px;font-size:var(--fs-xs);color:var(--text2)}
+.sum-chart-legend i{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:5px;vertical-align:1px}
+/* 按店铺：占比条形图（HTML + CSS，不用 SVG） */
+.shop-bar{display:grid;grid-template-columns:120px 1fr auto;align-items:center;gap:10px;height:24px;font-size:var(--fs-sm)}
+.shop-bar-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.shop-bar-track{height:8px;border-radius:4px;background:var(--text3);background:color-mix(in srgb,var(--text3) 18%,transparent)}
+.shop-bar-fill{height:100%;border-radius:4px;background:var(--accent)}
+.shop-bar-val{font-variant-numeric:tabular-nums;color:var(--text2);white-space:nowrap}
+.shop-bar-val .pos{color:var(--pos);margin-left:6px}
+.shop-bar-val .neg{color:var(--neg);margin-left:6px}
+@media(max-width:520px){ .shop-bar{grid-template-columns:80px 1fr auto} }
 .pager{gap:8px;padding:10px 22px 14px;background:transparent;border:0;color:var(--text3)}
 .pager button,.pager select{border:1px solid var(--border);border-radius:9px;background:var(--panel);color:var(--text2);padding:6px 10px}
 .pager button:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
@@ -541,6 +578,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
   .stats,.lc-stats{padding:12px 14px 10px}
   #tableWrap,.sumtable{margin-left:14px;margin-right:14px}
   .sumctrl{margin-left:14px;margin-right:14px}
+  .sum-chart{margin-left:14px;margin-right:14px}
   .lg-bulkbar{margin-left:14px;margin-right:14px}
   .pager{padding-left:14px;padding-right:14px}
 }
@@ -559,6 +597,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
   .stat .val{font-size:var(--fs-lg)}
   #tableWrap,.sumtable{margin-left:8px;margin-right:8px;border-radius:14px}
   .sumctrl{margin-left:8px;margin-right:8px;border-radius:14px}
+  .sum-chart{margin-left:8px;margin-right:8px;border-radius:14px}
   .lg-bulkbar{margin-left:8px;margin-right:8px}
   .drawer,.drawer.open{top:6px;right:6px;height:calc(100vh - 12px);max-width:calc(100vw - 6px);border-radius:18px 0 0 18px}
   .rmodal{padding:10px}
@@ -852,12 +891,12 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-02 v3.5.1：界面收敛——字号统一 5 档、顶栏按主操作分组、明细工具条独立成条、提示条分级可撤销、空态改入口卡片">v3.5.1</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-02 v3.6.0：明细条新增 ROI/利润率与较上期涨跌、净利润改主卡片；汇总页加每日趋势图与店铺占比条；视图页签改 button 并补 aria；辅助文字色提对比度">v3.6.0</span></h1>
   <span class="srcchip" id="srcChip"></span>
-  <div class="viewtabs" id="viewTabs">
-    <span class="vtab on" data-view="detail">📋 明细</span>
-    <span class="vtab" data-view="sum">📊 汇总</span>
-    <span class="vtab" data-view="ledger">🗂 付费调整记录<span id="ledgerCnt" class="vcount">0</span></span>
+  <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
+    <button type="button" class="vtab on" data-view="detail" role="tab" aria-selected="true">📋 明细</button>
+    <button type="button" class="vtab" data-view="sum" role="tab" aria-selected="false">📊 汇总</button>
+    <button type="button" class="vtab" data-view="ledger" role="tab" aria-selected="false">🗂 付费调整记录<span id="ledgerCnt" class="vcount">0</span></button>
   </div>
   <div class="topacts">
     <button class="btn primary" id="btnImport" title="支持 Excel(.xlsx) 与 CSV，拖进页面也可以">📂 导入表格</button>
@@ -866,8 +905,8 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
     <button class="btn" id="btnNewRec" title="新增一条投放调整记录">✏️ 记一笔</button>
     <button class="btn" id="btnPlans" title="先列调整计划，改完再点「已调整」按确认时间入账">🗓 调整计划<span class="vcount" id="planCnt" style="display:none">0</span></button>
     <span class="topsep" aria-hidden="true"></span>
-    <a class="iconbtn" id="btnReportPage" href="https://ss.erp321.com/profit-report/goods-profit" target="_blank" rel="noopener" title="打开聚水潭利润报表页面导出数据" aria-label="打开聚水潭利润报表页面导出数据"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v11"/><path d="m7.2 10.8 4.8 4.8 4.8-4.8"/><path d="M5 20h14"/></svg></a>
-    <button class="iconbtn" id="themeBtn" title="切换深色/浅色主题" aria-label="切换深色/浅色主题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
+    <a class="iconbtn" id="btnReportPage" href="https://ss.erp321.com/profit-report/goods-profit" target="_blank" rel="noopener" title="获取数据表（去聚水潭导出报表）" aria-label="获取数据表（去聚水潭导出报表）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v11"/><path d="m7.2 10.8 4.8 4.8 4.8-4.8"/><path d="M5 20h14"/></svg></a>
+    <button class="iconbtn" id="themeBtn" title="切换浅色/深色主题" aria-label="切换浅色/深色主题"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
   </div>
 </div>
 
@@ -939,6 +978,8 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
     <button class="btn" data-dr="lm">上月</button>
     <span class="hint" id="dateSumHint"></span>
   </div>
+  <!-- 汇总页图表：按天=趋势折线，按店铺=占比条形，按链接不画 -->
+  <div class="sum-chart hidden" id="sumChart"></div>
   <div class="tablewrap sumtable hidden" id="dateSumTableWrap"><table id="dateSumTable"></table></div>
 </div>
 
@@ -2434,23 +2475,98 @@ function render(){
   renderStats(); renderFilterChips(); renderTable(); renderPager();
 }
 
-function renderStats(){
-  let sm=0,sc=0,pf=0,gl=0,ad=0, hasPf=false;
-  for(const r of filtered){
-    const a=toNum(r["商品销售数据-商品销售金额(扣退)"]); if(!isNaN(a)) sm+=a;
-    const c=toNum(r["商品销售数据-商品销售成本(扣退)"]); if(!isNaN(c)) sc+=c;
-    const p=toNum(r["利润-经营利润"]); if(!isNaN(p)) pf+=p;
-    const g=toNum(r["利润-毛利额"]); if(!isNaN(g)) gl+=g;
-    const d=toNum(r["利润-其中：推广费"]); if(!isNaN(d)){ad+=d;hasPf=true;}
+/* ===== 明细页统计条：较上期涨跌 =====
+ * 周期口径：当前周期 = 明细页「日期」列的区间筛选；上一周期 = 紧挨着开始日之前、天数相同的一段。
+ * 日期筛选不是区间（没选 / 全部）时整条不显示涨跌行。
+ * 涨跌一律「先求和再相除」，不对每行的比率取平均。
+ */
+function statPeriod(){
+  const f=colFilters["日期"];
+  if(!f||f.type!=="daterange"||!f.a||!f.b) return null;
+  const d0=Date.parse(f.a+"T00:00:00Z"), d1=Date.parse(f.b+"T00:00:00Z");
+  if(isNaN(d0)||isNaN(d1)||d1<d0) return null;
+  const days=Math.round((d1-d0)/864e5)+1;
+  const fmt=dt=>dt.toISOString().slice(0,10);
+  return {a:f.a, b:f.b, pa:fmt(new Date(d0-days*864e5)), pb:fmt(new Date(d0-864e5)), days:days};
+}
+/* 取某段日期内的行：搜索与「日期」以外的筛选条件照常生效 */
+function rowsInPeriod(a,b){
+  const kw=searchText.trim().toLowerCase();
+  const cols=HEADERS.filter(h=>["店铺名称","日期","店铺款式编码","商品名称","款式编码(参考)","商品简称","颜色及规格","商品类目"].includes(h));
+  const sc=cols.length?cols:["店铺名称","日期","店铺款式编码","商品名称"];
+  const others={...colFilters}; delete others["日期"];
+  return ROWS.filter(r=>{
+    const dv=String(r["日期"]||"").slice(0,10);
+    if(!dv||dv<a||dv>b) return false;
+    if(kw){ let hit=false; for(const c of sc){ if(String(r[c]||"").toLowerCase().includes(kw)){hit=true;break;} } if(!hit) return false; }
+    for(const c in others){
+      const f=others[c];
+      if(f.type==="values"){ if(!f.vals.has(r[c]||"")) return false; }
+      else if(f.type==="text"){ if(String(r[c]||"").toLowerCase().indexOf(f.text)<0) return false; }
+      else if(f.type==="num"){ const n=toNum(r[c]); if(isNaN(n)||!numMatch(f,n)) return false; }
+      else if(f.type==="daterange"){ const v=r[c]||""; if(!v||v<f.a||v>f.b) return false; }
+    }
+    return true;
+  });
+}
+function sumForStats(rows){
+  const t={count:rows.length, sm:0, sc:0, pf:0, gl:0, ad:0, hasAd:false};
+  for(const r of rows){
+    const a=toNum(r["商品销售数据-商品销售金额(扣退)"]); if(!isNaN(a)) t.sm+=a;
+    const c=toNum(r["商品销售数据-商品销售成本(扣退)"]); if(!isNaN(c)) t.sc+=c;
+    const p=toNum(r["利润-经营利润"]); if(!isNaN(p)) t.pf+=p;
+    const g=toNum(r["利润-毛利额"]); if(!isNaN(g)) t.gl+=g;
+    const d=toNum(r["利润-其中：推广费"]); if(!isNaN(d)){ t.ad+=d; t.hasAd=true; }
   }
-  const f=(v,cls)=>`<div class="stat"><div class="label">${v.label}</div><div class="val ${cls||""}">${v.text}</div></div>`;
+  return t;
+}
+/* 投产比：销售额 ÷ 推广花费；分母为 0 时无意义 */
+function calcRoas(amount,ad){ return ad>0 ? amount/ad : NaN; }
+function fmtRoiVal(v){ return isNaN(v)?"—":v.toFixed(2); }
+function fmtRateVal(v){ return isNaN(v)?"—":v.toFixed(1)+"%"; }
+/* 涨跌行：kind = money(百分比) / roi(差值) / rate(pp)；neutral=true 时不分好坏，只留箭头 */
+function statDelta(kind,cur,prev,per,neutral){
+  if(!per) return null;
+  const pv=kind==="roi"?fmtRoiVal(prev):kind==="rate"?fmtRateVal(prev):fmtMoney(prev);
+  const tip=`上期 ${per.pa.slice(5)}~${per.pb.slice(5)}：${pv}`;
+  const noPrev={txt:"—",cls:"flat",tip:"上一周期无数据"};
+  let d;
+  if(kind==="money"){
+    if(!prev) return noPrev;                 /* 上期为 0 或没有数据：百分比算不出来 */
+    d=(cur-prev)/Math.abs(prev)*100;
+  }else{
+    if(isNaN(cur)||isNaN(prev)) return noPrev;
+    d=cur-prev;
+  }
+  const eps=kind==="roi"?0.005:0.05;
+  if(Math.abs(d)<eps) return {txt:"持平",cls:"flat",tip:tip};
+  const up=d>0, arrow=up?"▲":"▼";
+  const txt=kind==="rate"?`${arrow} ${Math.abs(d).toFixed(1)}pp`
+    :kind==="roi"?`${arrow} ${Math.abs(d).toFixed(2)}`
+    :`${arrow} ${Math.abs(d).toFixed(1)}%`;
+  return {txt:txt, cls:neutral?"flat":(up?"up":"down"), tip:tip};
+}
+
+function renderStats(){
+  const t=sumForStats(filtered);
+  const per=statPeriod();
+  const pt=per?sumForStats(rowsInPeriod(per.pa,per.pb)):null;
+  const roi=calcRoas(t.sm,t.ad), proi=pt?calcRoas(pt.sm,pt.ad):NaN;
+  const rate=t.sm?t.pf/t.sm*100:NaN, prate=(pt&&pt.sm)?pt.pf/pt.sm*100:NaN;
+  /* d 为 null 时连 .stat-d 一起不输出，不留空行 */
+  const f=(label,text,cls,d,main)=>{
+    const dline=d?`<div class="stat-d ${d.cls}" title="${esc(d.tip)}">${d.txt}</div>`:"";
+    return `<div class="stat${main?" stat-main":""}${main&&t.pf<0?" neg":""}"><div class="label">${label}</div><div class="val ${cls||""}">${text}</div>${dline}</div>`;
+  };
   $("statsBar").innerHTML =
-    f({label:"数据行数",text:filtered.length.toLocaleString()})+
-    f({label:"成交金额合计",text:fmtMoney(sm),"":"money"})+
-    f({label:"商品成本合计",text:fmtMoney(sc)})+
-    f({label:"净利润合计",text:fmtMoney(pf),cls:pf>=0?"pos":"neg"})+
-    f({label:"毛利润合计",text:fmtMoney(gl),cls:gl>=0?"pos":"neg"})+
-    (hasPf?f({label:"推广费用合计",text:fmtMoney(ad)}):"");
+    f("净利润合计",fmtMoney(t.pf),t.pf>=0?"pos":"neg",statDelta("money",t.pf,pt?pt.pf:0,per),true)+
+    f("成交金额合计",fmtMoney(t.sm),"",statDelta("money",t.sm,pt?pt.sm:0,per))+
+    (t.hasAd?f("推广费用合计",fmtMoney(t.ad),"",statDelta("money",t.ad,pt?pt.ad:0,per,true)):"")+
+    (t.hasAd?f("ROI",fmtRoiVal(roi),"",statDelta("roi",roi,proi,per)):"")+
+    f("利润率",fmtRateVal(rate),"",statDelta("rate",rate,prate,per))+
+    f("数据行数",t.count.toLocaleString(),"",null)+
+    f("商品成本合计",fmtMoney(t.sc),"",null)+
+    f("毛利润合计",fmtMoney(t.gl),t.gl>=0?"pos":"neg",null);
 }
 
 function renderFilterChips(){
@@ -2865,10 +2981,18 @@ function paintTopbarMode(v){
   if(v!=="detail"){ hideColPop(); const cp=document.getElementById("colPop"); if(cp) cp.style.display="none"; }
 }
 
+/* 视图页签：class 与 aria-selected 一起改，键盘切换读屏也能读到当前页 */
+function paintViewTabs(v){
+  document.querySelectorAll("#viewTabs .vtab").forEach(t=>{
+    const on=t.dataset.view===v;
+    t.classList.toggle("on",on);
+    t.setAttribute("aria-selected",on?"true":"false");
+  });
+}
 function switchView(v){
   viewMode=v;
   paintTopbarMode(v);
-  document.querySelectorAll("#viewTabs .vtab").forEach(t=>t.classList.toggle("on",t.dataset.view===v));
+  paintViewTabs(v);
   const detail=v==="detail";
   $("statsBar").classList.toggle("hidden",!detail);
   $("tableWrap").classList.toggle("hidden",!detail);
@@ -2975,7 +3099,7 @@ function renderSumTable(tableId,cols,rows,sort,totLabel,markFn){
 function tsum(arr){ let n=0; arr.forEach(r=>n+=r.count); return n.toLocaleString(); }
 
 function renderDateSummary(){
-  if(!ROWS.length){ $("dateSumTable").innerHTML=""; $("dateSumHint").textContent=""; return; }
+  if(!ROWS.length){ $("dateSumTable").innerHTML=""; $("dateSumHint").textContent=""; paintSumChart(null,null); return; }
   let rows=ROWS;
   if(dateShops.size) rows=rows.filter(r=>dateShops.has(r["店铺名称"]||""));
   if(dateLinks.size) rows=rows.filter(r=>dateLinks.has(r["店铺款式编码"]||""));
@@ -3001,6 +3125,49 @@ function renderDateSummary(){
   ].join(" · ");
   $("dateSumHint").textContent=`${scopeTxt} · ${arr.length} ${unit} · ${rows.length.toLocaleString()} 行`;
   renderSumTable("dateSumTable",cols,arr,dateSort,`汇总（${arr.length} ${unit} · ${tsum(arr)} 行）`);
+  paintSumChart(rows,arr);
+}
+
+/* --- 汇总页图表：按天画趋势、按店铺画占比条；数据不足时连容器一起不渲染 ---
+ * dailySeries / chartSvg 定义在「调整记录模块」的闭包里，页面侧只通过 window.__chart 拿到它们
+ */
+function paintSumChart(rows,arr){
+  const box=$("sumChart"); if(!box) return;
+  const CH=window.__chart;
+  /* 量一下自身内容宽度（先摘掉 hidden，否则 clientWidth 是 0），图按这个宽度出，高度才真是 180 */
+  box.classList.remove("hidden");
+  const innerW=Math.max(320,Math.round((box.clientWidth||936)-28));
+  let html="";
+  if(rows&&dateGroup==="date"&&CH){
+    const series=CH.series(rows);            /* 已按日期升序 */
+    if(series.length>=2){
+      const w=innerW;
+      html=`<div class="sum-chart-title">每日净利润与推广花费</div>`
+        +`<div class="sum-chart-svg">${CH.svg(series,{metrics:["prof","ad"],h:180,w:w,colors:{prof:"var(--accent)",ad:"var(--text3)"}})}</div>`
+        +`<div class="sum-chart-legend"><span><i style="background:var(--accent)"></i>净利润</span><span><i style="background:var(--text3)"></i>推广花费</span></div>`;
+    }
+  }else if(arr&&dateGroup==="shop"&&arr.length>=2){
+    const list=[...arr].sort((x,y)=>y.amount-x.amount);
+    const total=list.reduce((a,o)=>a+o.amount,0);
+    const max=list[0]&&list[0].amount>0?list[0].amount:1;
+    const row=(name,amount,profit)=>{
+      const pct=total?(amount/total*100).toFixed(1):"0.0";
+      const w=Math.max(0,Math.min(100,amount/max*100));
+      return `<div class="shop-bar">`
+        +`<div class="shop-bar-name" title="${esc(name)}">${esc(name)}</div>`
+        +`<div class="shop-bar-track"><div class="shop-bar-fill" style="width:${w.toFixed(1)}%"></div></div>`
+        +`<div class="shop-bar-val">${fmtMoney(amount)} · ${pct}% <span class="${profit>=0?"pos":"neg"}">${fmtMoney(profit)}</span></div>`
+        +`</div>`;
+    };
+    let bars=list.slice(0,10).map(o=>row(o.key==="(空)"?"(空)":o.key,o.amount,o.profit)).join("");
+    if(list.length>10){
+      const rest=list.slice(10);
+      bars+=row(`其他（${rest.length} 家）`,rest.reduce((a,o)=>a+o.amount,0),rest.reduce((a,o)=>a+o.profit,0));
+    }
+    html=`<div class="sum-chart-title">各店铺销售额占比</div>${bars}`;
+  }
+  box.innerHTML=html;
+  box.classList.toggle("hidden",!html);
 }
 /* 分组维度切换 */
 document.querySelectorAll("#dateGroupTabs .vtab").forEach(t=>t.onclick=()=>{
@@ -4012,7 +4179,7 @@ const ICON_MOON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stro
 const ICON_SUN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M4.4 4.4l1.6 1.6M18 18l1.6 1.6M2.6 12h2.2M19.2 12h2.2M4.4 19.6 6 18M18 6l1.6-1.6"/></svg>';
 function applyTheme(t){
   document.documentElement.dataset.theme=t;
-  const label=t==="light"?"切换到深色主题":"切换到浅色主题";
+  const label="切换浅色/深色主题";
   $("themeBtn").innerHTML=t==="light"?ICON_MOON:ICON_SUN;
   $("themeBtn").title=label;
   $("themeBtn").setAttribute("aria-label",label);
@@ -4398,7 +4565,9 @@ function metChipsHtml(sel){
 }
 function chartSvg(series,opt){
   opt=opt||{};
-  const mets=(opt.metrics||chartMets()).map(k=>CHART_MET_MAP[k]).filter(Boolean);
+  /* opt.colors 只覆盖传入指标的线条/圆点颜色，不传就用 CHART_METS 里的默认色 */
+  const mets=(opt.metrics||chartMets()).map(k=>CHART_MET_MAP[k]).filter(Boolean)
+    .map(m=>(opt.colors&&opt.colors[m.k])?{...m,color:opt.colors[m.k]}:m);
   const marks=(opt.marks||[]).filter(Boolean);
   if(!series||series.length<2) return `<div class="chart-empty">折线图至少需要 2 天数据${series&&series.length===1?"（当前只有 1 天）":"（先导入利润表）"}</div>`;
   if(!mets.length) return `<div class="chart-empty">请至少选择一项指标</div>`;
@@ -5346,7 +5515,7 @@ switchView=function(v){
   if(v==="ledger"){
     viewMode="ledger";
     paintTopbarMode("ledger");
-    document.querySelectorAll("#viewTabs .vtab").forEach(t=>t.classList.toggle("on",t.dataset.view==="ledger"));
+    paintViewTabs("ledger");
     ["statsBar","tableWrap","pager","sumWrap","dateCtrl","dateSumTableWrap"].forEach(id=>{ const n=el(id); if(n) n.classList.add("hidden"); });
     el("ledgerWrap").classList.remove("hidden");
     renderLedger();

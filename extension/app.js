@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.5.1
+ *  版本：3.6.0
  */
 "use strict";
 
@@ -1341,23 +1341,98 @@ function render(){
   renderStats(); renderFilterChips(); renderTable(); renderPager();
 }
 
-function renderStats(){
-  let sm=0,sc=0,pf=0,gl=0,ad=0, hasPf=false;
-  for(const r of filtered){
-    const a=toNum(r["商品销售数据-商品销售金额(扣退)"]); if(!isNaN(a)) sm+=a;
-    const c=toNum(r["商品销售数据-商品销售成本(扣退)"]); if(!isNaN(c)) sc+=c;
-    const p=toNum(r["利润-经营利润"]); if(!isNaN(p)) pf+=p;
-    const g=toNum(r["利润-毛利额"]); if(!isNaN(g)) gl+=g;
-    const d=toNum(r["利润-其中：推广费"]); if(!isNaN(d)){ad+=d;hasPf=true;}
+/* ===== 明细页统计条：较上期涨跌 =====
+ * 周期口径：当前周期 = 明细页「日期」列的区间筛选；上一周期 = 紧挨着开始日之前、天数相同的一段。
+ * 日期筛选不是区间（没选 / 全部）时整条不显示涨跌行。
+ * 涨跌一律「先求和再相除」，不对每行的比率取平均。
+ */
+function statPeriod(){
+  const f=colFilters["日期"];
+  if(!f||f.type!=="daterange"||!f.a||!f.b) return null;
+  const d0=Date.parse(f.a+"T00:00:00Z"), d1=Date.parse(f.b+"T00:00:00Z");
+  if(isNaN(d0)||isNaN(d1)||d1<d0) return null;
+  const days=Math.round((d1-d0)/864e5)+1;
+  const fmt=dt=>dt.toISOString().slice(0,10);
+  return {a:f.a, b:f.b, pa:fmt(new Date(d0-days*864e5)), pb:fmt(new Date(d0-864e5)), days:days};
+}
+/* 取某段日期内的行：搜索与「日期」以外的筛选条件照常生效 */
+function rowsInPeriod(a,b){
+  const kw=searchText.trim().toLowerCase();
+  const cols=HEADERS.filter(h=>["店铺名称","日期","店铺款式编码","商品名称","款式编码(参考)","商品简称","颜色及规格","商品类目"].includes(h));
+  const sc=cols.length?cols:["店铺名称","日期","店铺款式编码","商品名称"];
+  const others={...colFilters}; delete others["日期"];
+  return ROWS.filter(r=>{
+    const dv=String(r["日期"]||"").slice(0,10);
+    if(!dv||dv<a||dv>b) return false;
+    if(kw){ let hit=false; for(const c of sc){ if(String(r[c]||"").toLowerCase().includes(kw)){hit=true;break;} } if(!hit) return false; }
+    for(const c in others){
+      const f=others[c];
+      if(f.type==="values"){ if(!f.vals.has(r[c]||"")) return false; }
+      else if(f.type==="text"){ if(String(r[c]||"").toLowerCase().indexOf(f.text)<0) return false; }
+      else if(f.type==="num"){ const n=toNum(r[c]); if(isNaN(n)||!numMatch(f,n)) return false; }
+      else if(f.type==="daterange"){ const v=r[c]||""; if(!v||v<f.a||v>f.b) return false; }
+    }
+    return true;
+  });
+}
+function sumForStats(rows){
+  const t={count:rows.length, sm:0, sc:0, pf:0, gl:0, ad:0, hasAd:false};
+  for(const r of rows){
+    const a=toNum(r["商品销售数据-商品销售金额(扣退)"]); if(!isNaN(a)) t.sm+=a;
+    const c=toNum(r["商品销售数据-商品销售成本(扣退)"]); if(!isNaN(c)) t.sc+=c;
+    const p=toNum(r["利润-经营利润"]); if(!isNaN(p)) t.pf+=p;
+    const g=toNum(r["利润-毛利额"]); if(!isNaN(g)) t.gl+=g;
+    const d=toNum(r["利润-其中：推广费"]); if(!isNaN(d)){ t.ad+=d; t.hasAd=true; }
   }
-  const f=(v,cls)=>`<div class="stat"><div class="label">${v.label}</div><div class="val ${cls||""}">${v.text}</div></div>`;
+  return t;
+}
+/* 投产比：销售额 ÷ 推广花费；分母为 0 时无意义 */
+function calcRoas(amount,ad){ return ad>0 ? amount/ad : NaN; }
+function fmtRoiVal(v){ return isNaN(v)?"—":v.toFixed(2); }
+function fmtRateVal(v){ return isNaN(v)?"—":v.toFixed(1)+"%"; }
+/* 涨跌行：kind = money(百分比) / roi(差值) / rate(pp)；neutral=true 时不分好坏，只留箭头 */
+function statDelta(kind,cur,prev,per,neutral){
+  if(!per) return null;
+  const pv=kind==="roi"?fmtRoiVal(prev):kind==="rate"?fmtRateVal(prev):fmtMoney(prev);
+  const tip=`上期 ${per.pa.slice(5)}~${per.pb.slice(5)}：${pv}`;
+  const noPrev={txt:"—",cls:"flat",tip:"上一周期无数据"};
+  let d;
+  if(kind==="money"){
+    if(!prev) return noPrev;                 /* 上期为 0 或没有数据：百分比算不出来 */
+    d=(cur-prev)/Math.abs(prev)*100;
+  }else{
+    if(isNaN(cur)||isNaN(prev)) return noPrev;
+    d=cur-prev;
+  }
+  const eps=kind==="roi"?0.005:0.05;
+  if(Math.abs(d)<eps) return {txt:"持平",cls:"flat",tip:tip};
+  const up=d>0, arrow=up?"▲":"▼";
+  const txt=kind==="rate"?`${arrow} ${Math.abs(d).toFixed(1)}pp`
+    :kind==="roi"?`${arrow} ${Math.abs(d).toFixed(2)}`
+    :`${arrow} ${Math.abs(d).toFixed(1)}%`;
+  return {txt:txt, cls:neutral?"flat":(up?"up":"down"), tip:tip};
+}
+
+function renderStats(){
+  const t=sumForStats(filtered);
+  const per=statPeriod();
+  const pt=per?sumForStats(rowsInPeriod(per.pa,per.pb)):null;
+  const roi=calcRoas(t.sm,t.ad), proi=pt?calcRoas(pt.sm,pt.ad):NaN;
+  const rate=t.sm?t.pf/t.sm*100:NaN, prate=(pt&&pt.sm)?pt.pf/pt.sm*100:NaN;
+  /* d 为 null 时连 .stat-d 一起不输出，不留空行 */
+  const f=(label,text,cls,d,main)=>{
+    const dline=d?`<div class="stat-d ${d.cls}" title="${esc(d.tip)}">${d.txt}</div>`:"";
+    return `<div class="stat${main?" stat-main":""}${main&&t.pf<0?" neg":""}"><div class="label">${label}</div><div class="val ${cls||""}">${text}</div>${dline}</div>`;
+  };
   $("statsBar").innerHTML =
-    f({label:"数据行数",text:filtered.length.toLocaleString()})+
-    f({label:"成交金额合计",text:fmtMoney(sm),"":"money"})+
-    f({label:"商品成本合计",text:fmtMoney(sc)})+
-    f({label:"净利润合计",text:fmtMoney(pf),cls:pf>=0?"pos":"neg"})+
-    f({label:"毛利润合计",text:fmtMoney(gl),cls:gl>=0?"pos":"neg"})+
-    (hasPf?f({label:"推广费用合计",text:fmtMoney(ad)}):"");
+    f("净利润合计",fmtMoney(t.pf),t.pf>=0?"pos":"neg",statDelta("money",t.pf,pt?pt.pf:0,per),true)+
+    f("成交金额合计",fmtMoney(t.sm),"",statDelta("money",t.sm,pt?pt.sm:0,per))+
+    (t.hasAd?f("推广费用合计",fmtMoney(t.ad),"",statDelta("money",t.ad,pt?pt.ad:0,per,true)):"")+
+    (t.hasAd?f("ROI",fmtRoiVal(roi),"",statDelta("roi",roi,proi,per)):"")+
+    f("利润率",fmtRateVal(rate),"",statDelta("rate",rate,prate,per))+
+    f("数据行数",t.count.toLocaleString(),"",null)+
+    f("商品成本合计",fmtMoney(t.sc),"",null)+
+    f("毛利润合计",fmtMoney(t.gl),t.gl>=0?"pos":"neg",null);
 }
 
 function renderFilterChips(){
@@ -1772,10 +1847,18 @@ function paintTopbarMode(v){
   if(v!=="detail"){ hideColPop(); const cp=document.getElementById("colPop"); if(cp) cp.style.display="none"; }
 }
 
+/* 视图页签：class 与 aria-selected 一起改，键盘切换读屏也能读到当前页 */
+function paintViewTabs(v){
+  document.querySelectorAll("#viewTabs .vtab").forEach(t=>{
+    const on=t.dataset.view===v;
+    t.classList.toggle("on",on);
+    t.setAttribute("aria-selected",on?"true":"false");
+  });
+}
 function switchView(v){
   viewMode=v;
   paintTopbarMode(v);
-  document.querySelectorAll("#viewTabs .vtab").forEach(t=>t.classList.toggle("on",t.dataset.view===v));
+  paintViewTabs(v);
   const detail=v==="detail";
   $("statsBar").classList.toggle("hidden",!detail);
   $("tableWrap").classList.toggle("hidden",!detail);
@@ -1882,7 +1965,7 @@ function renderSumTable(tableId,cols,rows,sort,totLabel,markFn){
 function tsum(arr){ let n=0; arr.forEach(r=>n+=r.count); return n.toLocaleString(); }
 
 function renderDateSummary(){
-  if(!ROWS.length){ $("dateSumTable").innerHTML=""; $("dateSumHint").textContent=""; return; }
+  if(!ROWS.length){ $("dateSumTable").innerHTML=""; $("dateSumHint").textContent=""; paintSumChart(null,null); return; }
   let rows=ROWS;
   if(dateShops.size) rows=rows.filter(r=>dateShops.has(r["店铺名称"]||""));
   if(dateLinks.size) rows=rows.filter(r=>dateLinks.has(r["店铺款式编码"]||""));
@@ -1908,6 +1991,47 @@ function renderDateSummary(){
   ].join(" · ");
   $("dateSumHint").textContent=`${scopeTxt} · ${arr.length} ${unit} · ${rows.length.toLocaleString()} 行`;
   renderSumTable("dateSumTable",cols,arr,dateSort,`汇总（${arr.length} ${unit} · ${tsum(arr)} 行）`);
+  paintSumChart(rows,arr);
+}
+
+/* --- 汇总页图表：按天画趋势、按店铺画占比条；数据不足时连容器一起不渲染 ---
+ * dailySeries / chartSvg 定义在「调整记录模块」的闭包里，页面侧只通过 window.__chart 拿到它们
+ */
+function paintSumChart(rows,arr){
+  const box=$("sumChart"); if(!box) return;
+  const CH=window.__chart;
+  let html="";
+  if(rows&&dateGroup==="date"&&CH){
+    const series=CH.series(rows);            /* 已按日期升序 */
+    if(series.length>=2){
+      const host=$("dateSumTableWrap");
+      const w=Math.max(320,Math.round(((host&&host.clientWidth)||908)-28));
+      html=`<div class="sum-chart-title">每日净利润与推广花费</div>`
+        +`<div class="sum-chart-svg">${CH.svg(series,{metrics:["prof","ad"],h:180,w:w,colors:{prof:"var(--accent)",ad:"var(--text3)"}})}</div>`
+        +`<div class="sum-chart-legend"><span><i style="background:var(--accent)"></i>净利润</span><span><i style="background:var(--text3)"></i>推广花费</span></div>`;
+    }
+  }else if(arr&&dateGroup==="shop"&&arr.length>=2){
+    const list=[...arr].sort((x,y)=>y.amount-x.amount);
+    const total=list.reduce((a,o)=>a+o.amount,0);
+    const max=list[0]&&list[0].amount>0?list[0].amount:1;
+    const row=(name,amount,profit)=>{
+      const pct=total?(amount/total*100).toFixed(1):"0.0";
+      const w=Math.max(0,Math.min(100,amount/max*100));
+      return `<div class="shop-bar">`
+        +`<div class="shop-bar-name" title="${esc(name)}">${esc(name)}</div>`
+        +`<div class="shop-bar-track"><div class="shop-bar-fill" style="width:${w.toFixed(1)}%"></div></div>`
+        +`<div class="shop-bar-val">${fmtMoney(amount)} · ${pct}% <span class="${profit>=0?"pos":"neg"}">${fmtMoney(profit)}</span></div>`
+        +`</div>`;
+    };
+    let bars=list.slice(0,10).map(o=>row(o.key==="(空)"?"(空)":o.key,o.amount,o.profit)).join("");
+    if(list.length>10){
+      const rest=list.slice(10);
+      bars+=row(`其他（${rest.length} 家）`,rest.reduce((a,o)=>a+o.amount,0),rest.reduce((a,o)=>a+o.profit,0));
+    }
+    html=`<div class="sum-chart-title">各店铺销售额占比</div>${bars}`;
+  }
+  box.innerHTML=html;
+  box.classList.toggle("hidden",!html);
 }
 /* 分组维度切换 */
 document.querySelectorAll("#dateGroupTabs .vtab").forEach(t=>t.onclick=()=>{
@@ -2919,7 +3043,7 @@ const ICON_MOON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stro
 const ICON_SUN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M4.4 4.4l1.6 1.6M18 18l1.6 1.6M2.6 12h2.2M19.2 12h2.2M4.4 19.6 6 18M18 6l1.6-1.6"/></svg>';
 function applyTheme(t){
   document.documentElement.dataset.theme=t;
-  const label=t==="light"?"切换到深色主题":"切换到浅色主题";
+  const label="切换浅色/深色主题";
   $("themeBtn").innerHTML=t==="light"?ICON_MOON:ICON_SUN;
   $("themeBtn").title=label;
   $("themeBtn").setAttribute("aria-label",label);
@@ -3305,7 +3429,9 @@ function metChipsHtml(sel){
 }
 function chartSvg(series,opt){
   opt=opt||{};
-  const mets=(opt.metrics||chartMets()).map(k=>CHART_MET_MAP[k]).filter(Boolean);
+  /* opt.colors 只覆盖传入指标的线条/圆点颜色，不传就用 CHART_METS 里的默认色 */
+  const mets=(opt.metrics||chartMets()).map(k=>CHART_MET_MAP[k]).filter(Boolean)
+    .map(m=>(opt.colors&&opt.colors[m.k])?{...m,color:opt.colors[m.k]}:m);
   const marks=(opt.marks||[]).filter(Boolean);
   if(!series||series.length<2) return `<div class="chart-empty">折线图至少需要 2 天数据${series&&series.length===1?"（当前只有 1 天）":"（先导入利润表）"}</div>`;
   if(!mets.length) return `<div class="chart-empty">请至少选择一项指标</div>`;
@@ -4253,7 +4379,7 @@ switchView=function(v){
   if(v==="ledger"){
     viewMode="ledger";
     paintTopbarMode("ledger");
-    document.querySelectorAll("#viewTabs .vtab").forEach(t=>t.classList.toggle("on",t.dataset.view==="ledger"));
+    paintViewTabs("ledger");
     ["statsBar","tableWrap","pager","sumWrap","dateCtrl","dateSumTableWrap"].forEach(id=>{ const n=el(id); if(n) n.classList.add("hidden"); });
     el("ledgerWrap").classList.remove("hidden");
     renderLedger();

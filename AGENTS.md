@@ -43,3 +43,8 @@
 - **投放调整的视觉信号统一用琥珀色** `--amber`：表格 `has-adj` 行、折线图调整标记、字段趋势线都用它，不要用主题蓝。
 - **空态** `#emptyState` = 三张 `[data-empty]` 入口卡片 + 拖放区，动作复用 `#fileInput` / `#btnJst`；扩展环境没有一键抓取时 `#emptyJst` 由 `jstBoot()` 隐藏。
 - 主题缺省是**浅色**（`:root`），`applyTheme` 的按钮文字只放图标（🌙 / ☀️），判断下一次主题时缺省也按浅色算。
+- **明细统计条**（v3.6.0 起）：`.stats` 是 flex 换行容器，卡片顺序固定为 净利润（`.stat-main`）→ 成交金额 → 推广费用 → ROI → 利润率 → 数据行数 → 商品成本 → 毛利润。涨跌行 `.stat-d` 只加在前五张卡上，由 `statPeriod()` / `rowsInPeriod()` / `statDelta()` 生成：周期取 `colFilters["日期"]` 的 daterange，上一周期是紧挨开始日之前同样天数；日期筛选不是区间时整行不输出。比率类一律先求和再相除，不对每行比率取平均。
+- **ROI 与利润率**：`calcRoas(sales, ad)`（明细条，销售额 ÷ 推广花费）与汇总表里的 `calcRoi()`（平衡投产，`1 ÷ ((推广费+净利润)÷成交额)`）是**两个不同的指标**，别互相替换。利润率 = 净利润 ÷ 销售额，两位来源一致。
+- **汇总页图表** `#sumChart` + `paintSumChart(rows, arr)`：按天用 `chartSvg()` 画净利润/推广花费双线，按店铺用 `.shop-bar` 的 HTML 条形，按链接不画；少于 2 天 / 少于 2 家店铺时连容器都不出现。`dailySeries` 与 `chartSvg` 定义在「调整记录模块」的闭包里，页面侧只能经 `window.__chart.series` / `window.__chart.svg` 调用；`chartSvg` 的 `opt.colors` 是新增的逐指标颜色覆盖，不传就走 `CHART_METS` 默认色。
+- **视图页签是 `<button role="tab">`**（v3.6.0 起）：`#viewTabs` 带 `role="tablist"`，切视图统一走 `paintViewTabs(v)`，class 和 `aria-selected` 一起改；`button.vtab` 的外观重置用零优先级的 `:where()` 写在 `.vtab` 规则之前，否则会盖掉现有皮肤。汇总页分组、台账时段里的 `.vtab` 仍是 `<span>`，不要顺手改。
+- 涨跌语义色用 `--pos` / `--neg`（浅色 #248a3d / #d70015，深色 #30d158 / #ff453a），不要用 `#34c759` 这类亮绿，白底对比度不够。`--text3` 浅色为 `#6e6e73`，改动前先算对比度。
