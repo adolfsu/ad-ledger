@@ -58,3 +58,10 @@
 - **取消运行中的任务**（v3.7.1 起）：关掉正在跑任务的弹窗**必须等于取消**，否则后台还在跑、胶囊一直转。一键抓取的写法可参照：页面 `jstCancelRun()` 自增令牌 `JST_RUN` + 发 `jst:abort` + `progress.end()` + 恢复按钮；后台置 `jstAbort` 并在每个可中断点 `jstTick()` 抛错退出。进行中的异步链每过一个 `await` 都要检查令牌是否过期，过期就静默 `return`，既不写状态也不再补错误提示。
 - **视图页签是 `<button role="tab">`**（v3.6.0 起）：`#viewTabs` 带 `role="tablist"`，切视图统一走 `paintViewTabs(v)`，class 和 `aria-selected` 一起改；`button.vtab` 的外观重置用零优先级的 `:where()` 写在 `.vtab` 规则之前，否则会盖掉现有皮肤。汇总页分组、台账时段里的 `.vtab` 仍是 `<span>`，不要顺手改。
 - 涨跌语义色用 `--pos` / `--neg`（浅色 #248a3d / #d70015，深色 #30d158 / #ff453a），不要用 `#34c759` 这类亮绿，白底对比度不够。`--text3` 浅色为 `#6e6e73`，改动前先算对比度。
+
+## 发布与推送（双远端）
+
+- 两个远端：`github` = `https://github.com/adolfsu/ad-ledger.git`，`cnb` = `https://cnb.cool/adolfsu/ad-ledger.git`，主分支都是 `main`。交付时两端都要推到同一个提交。
+- **CNB 推送报 `Repository Not Found` 一般是凭据问题，不是仓库不存在**（无写权限时 CNB 也回 404）。本仓库已固化 `git config --local credential.https://cnb.cool.helper "!cnb git-credential"`；换机器或 clone 新副本后若再遇到，先补这条再用 `git ls-remote cnb` 确认读权限正常。
+- `*.zip` 走 `.gitignore`，发布包不进仓库；`投放利润看板<版本>.zip` 由 `extension/` 现压，打包后用 zip 内文件大小与 `extension/` 逐个比对，确认没有残留旧产物。
+- `bridge/data/` 含真实经营数据，**永远不进仓库**；提交前用 `git status` 确认只出现源码与文档。
