@@ -62,6 +62,6 @@
 ## 发布与推送（双远端）
 
 - 两个远端：`github` = `https://github.com/adolfsu/ad-ledger.git`，`cnb` = `https://cnb.cool/adolfsu/ad-ledger.git`，主分支都是 `main`。交付时两端都要推到同一个提交。
-- **CNB 推送报 `Repository Not Found` 一般是凭据问题，不是仓库不存在**（无写权限时 CNB 也回 404）。本仓库已固化 `git config --local credential.https://cnb.cool.helper "!cnb git-credential"`；换机器或 clone 新副本后若再遇到，先补这条再用 `git ls-remote cnb` 确认读权限正常。
+- **CNB 推送报 `Repository Not Found` 一般是凭据问题，不是仓库不存在**（无写权限时 CNB 也回 404）。本仓库已把凭据助手按域名分流写进 `.git/config`：先 `[credential] helper =`（空值重置，**必须排在最前**，否则会把后面的域名级助手一起清掉），再 `[credential "https://cnb.cool"] helper = !cnb git-credential`，再 `[credential "https://github.com"] helper = manager`。GitHub 继续用系统凭据管理器，CNB 走 `cnb` CLI 的 token；换机器或 clone 新副本后若再遇到 404，先补这三条，再用 `git ls-remote <远端>` 验证读权限、`git push` 验证写权限。
 - `*.zip` 走 `.gitignore`，发布包不进仓库；`投放利润看板<版本>.zip` 由 `extension/` 现压，打包后用 zip 内文件大小与 `extension/` 逐个比对，确认没有残留旧产物。
 - `bridge/data/` 含真实经营数据，**永远不进仓库**；提交前用 `git status` 确认只出现源码与文档。
