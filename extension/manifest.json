@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "投放利润看板",
-  "version": "3.7.1",
-  "description": "付费投放调整记录 + 利润联动看板，支持坚果云 WebDAV 云同步与聚水潭导出文件自动读取。",
+  "version": "3.8.0",
+  "description": "付费投放调整记录 + 利润联动看板，支持 AI 分类诊断、本地 Agent 接口、坚果云 WebDAV 云同步与聚水潭一键抓取。",
   "permissions": [
     "storage",
     "unlimitedStorage",
@@ -12,7 +12,9 @@
   "host_permissions": [
     "https://dav.jianguoyun.com/*",
     "https://*.erp321.com/*",
-    "https://*.jushuitan.com/*"
+    "https://*.jushuitan.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
   ],
   "optional_host_permissions": [
     "https://*/*",

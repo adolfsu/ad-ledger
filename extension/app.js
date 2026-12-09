@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.7.1
+ *  版本：3.8.0
  */
 "use strict";
 
@@ -228,6 +228,7 @@ document.addEventListener("click", e => {
   if(tf) tf.innerHTML = "";
   if(mt) mt.classList.add("hidden");
   try{ switchView("detail"); buildColPop(); render(); }catch(err){ console.error(err); }
+  try{ window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:"table-clear"}})); }catch(_){}
   toast("已清除保存的表格数据", {kind:"warn", action:{label:"撤销", fn:()=>{
     if(snap.text){ loadCSVText(snap.text, snap.name); toast("已恢复表格",{kind:"ok"}); return; }
     ROWS=snap.rows; HEADERS=snap.headers; visibleCols=snap.cols; colFilters=snap.filters; searchText=snap.search;
@@ -285,6 +286,7 @@ function loadCSVText(text, name){
     : `已加载「${name||"内嵌数据"}」：${ROWS.length} 行 × ${HEADERS.length} 列` + (missing.length?`（缺少列：${missing.join("、")}）`:""));
   tableCacheSet(text, name);
   lastTableText = text; lastTableName = name || "";
+  try{ window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:_restoring?"table-restore":"table"}})); }catch(_){}
 }
 
 /* ================= 表格导入：CSV / XLSX ================= */
@@ -2870,7 +2872,7 @@ function mpOpen(cfg){
     document.body.appendChild(pop);
     document.addEventListener("mousedown",e=>{
       const p=document.getElementById("mpPop");
-      if(p&&p.style.display==="flex"&&!p.contains(e.target)&&!e.target.closest("#dShopBtn,#dLinkBtn,#dateShopBtn,#dateLinkBtn")) p.style.display="none";
+      if(p&&p.style.display==="flex"&&!p.contains(e.target)&&!e.target.closest("#dShopBtn,#dLinkBtn,#dateShopBtn,#dateLinkBtn,#lgShopBtn,#aiShopBtn")) p.style.display="none";
     });
   }
   let sel=new Set(cfg.sel||[]);
@@ -3175,7 +3177,6 @@ let fpopPressed=false;   // mousedown 时是否按在筛选弹窗内（日历重
 document.addEventListener("mousedown",e=>{ fpopPressed=!!e.target.closest("#fpop"); });
 document.addEventListener("click",e=>{
   if(!e.target.closest("#colPop")&&!e.target.closest("#btnCols")) hideColPop();
-  if(!e.target.closest("#viewPop")&&!e.target.closest("#btnView")) hideViewPop();
   const fp=document.getElementById("fpop");
   if(fp&&!fpopPressed&&!fp.contains(e.target)&&!e.target.closest(".ficon")) fp.remove();
 });
@@ -3303,6 +3304,8 @@ function showViewPop(anchor){
   pop.style.left=left+"px"; pop.style.top=Math.min(r.bottom+6,innerHeight-260)+"px";
 }
 function hideViewPop(){ const p=$("viewPop"); if(p) p.style.display="none"; }
+/* 点外面关闭「视图设置」：hideViewPop 在本模块闭包内，监听也必须挂在这里，放到全局会每次点击报 ReferenceError */
+document.addEventListener("click",e=>{ if(!e.target.closest("#viewPop")&&!e.target.closest("#btnView")) hideViewPop(); });
 $("btnView").onclick=e=>{ e.stopPropagation(); const p=$("viewPop"); if(p.style.display==="flex") hideViewPop(); else showViewPop(e.currentTarget); };
 $("viewClose").onclick=hideViewPop;
 $("swBars").onclick=()=>{ dataBars=!dataBars; viewPrefsSave(); applyViewPrefs(); };
@@ -4309,6 +4312,8 @@ function planAdd(data,extra){
   planList.push(item);
   saveShopFromRec(data);
   savePlans(); paintPlanCnt();
+  try{ window.dispatchEvent(new CustomEvent("board:plan-added",{detail:{plan:item}})); }catch(_){}
+  try{ window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:"plan"}})); }catch(_){}
   return item;
 }
 
@@ -4397,7 +4402,7 @@ function renderPlanList(){
     const reason=p.reason?`<div class="plnote"><em>为什么改</em>${H(p.reason)}</div>`:"";
     const next=p.next?`<div class="plnote"><em>后续计划</em>${H(p.next)}</div>`:"";
     const built=planBuiltAt(p);
-    const fromRec=p.src==="rec"?`<span class="plfrom" title="在「记一笔」里点「加入清单」存进来的">来自记一笔</span>`:"";
+    const fromRec=p.src==="rec"?`<span class="plfrom" title="在「记一笔」里点「加入清单」存进来的">来自记一笔</span>`:(p.src==="ai"?`<span class="plfrom" title="由 AI 诊断或本地 Agent 提议并经确认写入">来自 AI 建议</span>`:"");
     const pid=String(p.linkId||"");
     const idCopy=pid?`<span class="cpy" data-cpy="${H(pid)}" title="点击复制链接ID">⧉</span>`:"";
     return `<div class="plcard" data-plan-id="${id}">
@@ -4732,6 +4737,17 @@ el("lgFile").addEventListener("change",e=>{
 /* ---------- 视图切换接管 ---------- */
 const __switchView=switchView;
 switchView=function(v){
+  const aw=el("aiWrap");
+  if(v==="ai"){
+    viewMode="ai";
+    paintTopbarMode("ai");
+    paintViewTabs("ai");
+    ["statsBar","tableWrap","pager","sumWrap","dateCtrl","dateSumTableWrap","ledgerWrap"].forEach(id=>{ const n=el(id); if(n) n.classList.add("hidden"); });
+    if(aw) aw.classList.remove("hidden");
+    try{ window.dispatchEvent(new CustomEvent("board:view",{detail:{view:"ai"}})); }catch(_){}
+    return;
+  }
+  if(aw) aw.classList.add("hidden");
   if(v==="ledger"){
     viewMode="ledger";
     paintTopbarMode("ledger");
@@ -4739,10 +4755,12 @@ switchView=function(v){
     ["statsBar","tableWrap","pager","sumWrap","dateCtrl","dateSumTableWrap"].forEach(id=>{ const n=el(id); if(n) n.classList.add("hidden"); });
     el("ledgerWrap").classList.remove("hidden");
     renderLedger();
+    try{ window.dispatchEvent(new CustomEvent("board:view",{detail:{view:"ledger"}})); }catch(_){}
     return;
   }
   el("ledgerWrap").classList.add("hidden");
   __switchView(v);
+  try{ window.dispatchEvent(new CustomEvent("board:view",{detail:{view:v}})); }catch(_){}
 };
 
 const __loadCSVText=loadCSVText;
@@ -4757,6 +4775,7 @@ function refreshAll(){
   if(viewMode==="ledger") renderLedger();
   if(typeof V!=="undefined"&&V&&el("drawer").classList.contains("open")){ try{ renderV(); }catch(e){} }
   el("ledgerCnt").textContent=recList.length;
+  try{ window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:"record"}})); }catch(_){}
 }
 
 /* 折线图上要标记的调整日：链接主体→该链接记录；店铺主体→该店铺所有链接的记录 */
@@ -4799,9 +4818,39 @@ document.addEventListener("click",e=>{
   if(typeof V!=="undefined"&&V) renderV();
 },true);
 
+/* ---------- 看板桥接接口（供扩展专属模块如 ai.js 读取数据与复用组件） ---------- */
+window.__board={
+  getRows:()=>ROWS,
+  getHeaders:()=>HEADERS,
+  getTableMeta:()=>tableMetaGet(),
+  getRecords:()=>recList,
+  getPlans:()=>planList,
+  getShops:()=>shops,
+  getView:()=>viewMode,
+  getWinDays:()=>winDays,
+  toNum:toNum,
+  fmtMoney:fmtMoney,
+  calcRoi:calcRoi,
+  splitShop:splitShop,
+  shopLabel:shopLabel,
+  imgOf:imgOf,
+  effect:effect,
+  verdict:verdict,
+  openLink:id=>openRecPanel(id),
+  openNewPlan:pre=>openForm(pre||{},"plan"),
+  addPlanDirect:(data,extra)=>{ const it=planAdd(data,extra); renderPlanList(); return it; },
+  openPlans:()=>openPlans(),
+  switchView:v=>switchView(v),
+  openMultiPick:cfg=>mpOpen(cfg),
+  toast:(msg,opt)=>toast(msg,opt),
+  progress:progress,
+  showLightbox:src=>{ if(!src) return; const lb=document.getElementById("lightbox"); if(lb){ document.getElementById("lightboxImg").src=src; lb.style.display="flex"; } }
+};
+
 /* ---------- 初始化 ---------- */
 paintWinChips();
 el("ledgerCnt").textContent=recList.length;
+try{ window.dispatchEvent(new CustomEvent("board:ready")); }catch(_){}
 })();
 
 updateSortInfo();

@@ -13,7 +13,7 @@
 - 改完 `index.html` 必须执行 `node build/build.js`（Chrome 扩展页禁止内联脚本，构建负责把内联 `<script>` 拆成 `app.js`、把 `onclick`/`onerror` 换成 `data-*` + 事件委托、把 `localStorage` 换成 `store.js` 的 `ST`）。
 - 构建脚本带自检：内联脚本、内联事件、`eval`、残留 `localStorage` 任一命中都会报错退出；替换数量对不上也会报错，别绕过。
 - `extension/manifest.json` 的 `version` 由构建自动跟随 `#verBadge`，不要手改。
-- `extension/bg.js`（云同步后台 + 下载监听）、`extension/sync.js`（同步面板）、`extension/import.js`（导出文件提示与取文件）是插件独有文件，不参与构建、可以直接改；改完不需要重新构建。
+- `extension/bg.js`（云同步后台 + 下载监听 + AI 请求代理 + 本地 Bridge 通道）、`extension/sync.js`（同步面板）、`extension/import.js`（导出文件提示与取文件）、`extension/ai-core.js`（本地算账体检引擎与三本档案纯逻辑）、`extension/ai.js`（`🤖 AI 诊断` 页与 6 个弹窗）是插件独有文件，不参与源码拆包、可以直接改；但 `build/build.js` 负责按 `store.js → app.js → sync.js → import.js → ai-core.js → ai.js` 顺序把脚本写入 `app.html`，改动加载顺序时需同步更新 `build/build.js`。
 - 抓取回的文件**不能假定是 xlsx**：`jst.js` 的 `sniff()` 与 `bg.js` 的 `jstSniff()` 必须保持同一套判定（zip→xlsx / OLE→xls / 文本→csv），改一处就要改另一处；导出地址的 content-type 实测是 `application/octet-stream`，不可信。
 - `bg.js` 的 `jstPull()` 是「文件取不回来」时的兜底：按 `GetPFSkuV3List` 分页拉数据、用响应里的 `fldHeads[].title` 当表头。它靠「元素里含有多少个列字段」自适应找数据数组，不写死 `list/rows/items` 这些字段名。
 - `extension/jst.js` 里的 `JST_VER` 改了要一起改注释里的用法：它只在重复注入时用来判断新旧，实际靠 `removeListener` 替换旧监听，所以改逻辑不必动版本号，但**新增消息类型时必须保证幂等**（重注入后只留一个监听）。
@@ -23,9 +23,12 @@
 - 诊断工具（`probe.js` / `probe-main.js` 与 `bg.js` 里的 `probe:*` 消息、`storage.session` 暂存）已于 **v3.7.0 移除**，取数只走 `jst.js`。以后要排查聚水潭请求，用 DevTools Network 或临时脚本，不要再往 `extension/` 里放常驻采集脚本。
 - 页面里的 `window.__imp = { file, buffer }` 是给 `import.js` 调用的导入入口，改导入逻辑时保持这个签名。
 - Excel 解析（`impReadXlsx` 等）在 `index.html` 里，靠浏览器原生 `DecompressionStream` 解 ZIP，不引入第三方库；单文件版同样可用。
-- 云同步数据键：`adlog_records_v2` / `adlog_shops_v1` / `adlog_linkimgs_v1` / `plb_prefs_v1`，配置与状态键：`adledger_sync_cfg_v1` / `adledger_sync_meta_v1`。改同步格式时升 `syncFormat` 并保留向后兼容。
+- 云同步数据键：`adlog_records_v2` / `adlog_shops_v1` / `adlog_linkimgs_v1` / `plb_prefs_v1` / `adlog_ai_profile_v1`（v3.8.0 起，`syncFormat: 2`，含预设分析方案、个人操盘习惯本与纠偏日志，按条目与墓碑合并，向后兼容旧云端文件）。配置与状态键：`adledger_sync_cfg_v1` / `adledger_sync_meta_v1`；本机敏感/缓存键：`adledger_ai_cfg_v1`（API Key）、`adledger_bridge_cfg_v1`（本地接口令牌）、`adledger_ai_cache_v1`、**绝不纳入云同步**。改同步格式时升 `syncFormat` 并保留向后兼容。
 - 调整计划存在 `adlog_plans_v1`（数组，字段与调整记录相同但没有 `time`），**不在云同步键里**，只在 JSON 备份的 `plans` 字段里一起走。计划 → 记录的转换入口是 `planConfirm()`：复制全部字段、`time` 取确认时刻、`id` 新生成、附 `planId` 指回来源计划（同时删掉 `src`）；转换后计划从数组里删除。计划不参与 `recList`，所以台账、有效/无效判定、导出记录都不受它影响。
-- 写计划只有两个界面入口，但**只有一个存储出口 `planAdd(data, extra)`**：弹窗里的「＋ 新建计划」和记一笔里的「＋ 加入清单」。任何新增的计划来源都要走它，否则字段补齐、店铺落库、计数刷新会漏。`planAdd` 内部用 `planPayload()` 摘掉 `time`，这是「计划不记时间」的唯一实现点。「加入清单」产生的计划带 `src:"rec"`，列表上显示「来自记一笔」；`planConfirm()` 必须删掉它，别让来源标记污染记录。
+- 写计划的存储出口**仍然只有一个 `planAdd(data, extra)`**：弹窗里的「＋ 新建计划」、记一笔里的「＋ 加入清单」、以及 AI 诊断/建议单审核里的 `board.addPlanDirect()` 全部走它，否则字段补齐、店铺落库、计数刷新与 `board:plan-added` 通知会漏。`planAdd` 内部用 `planPayload()` 摘掉 `time`，这是「计划不记时间」的唯一实现点。「加入清单」产生的计划带 `src:"rec"`（显示「来自记一笔」），AI 建议单直接写入的计划带 `src:"ai"`（显示「来自 AI 建议」）；`planConfirm()` 必须删掉 `src`，别让来源标记污染记录。
+- **看板桥接接口 `window.__board`**（v3.8.0 起）：定义在 `index.html` 调整记录模块闭包末尾，供 `ai.js` 等扩展模块只读访问行数据/记录/计划/工具函数，并复用 `openLink`、`openNewPlan`、`addPlanDirect`、`openMultiPick`、`toast`、`progress`、`showLightbox`。页面通过四个 `CustomEvent` 通知扩展模块：`board:ready`、`board:view`、`board:data-changed`、`board:plan-added`。改主页面重构时不要破坏这些签名和事件名；单文件版不加载 `ai.js`，顶栏 `#tabAi` 默认带 `hidden`，保持对单文件版零影响。
+- **AI 诊断分层与纠偏保留**（v3.8.0 起）：`extension/ai-core.js` 保持零 DOM 依赖，同时支持浏览器全局 `window.__aiCore` 与 Node `module.exports` 单元测试；`extension/ai.js` 里本地初筛模式下的人工纠偏同时保存在 `state.localFixes[scopeKey]`，防止 `renderView()` 重算 `localMap` 时把已纠偏卡片冲回原分类。所有 AI / 本地 Agent 提议的规则与习惯修改都必须经过「审核修改建议单」弹窗由用户勾选确认才调用 `core.applyRuleUpdates()` 写入，禁止静默覆盖。
+- **本地 Agent 接口服务 `bridge/`**（v3.8.0 起）：`bridge/server.js`（HTTP）与 `bridge/mcp.js`（stdio MCP）均为零依赖 Node 脚本，共享落盘目录 `bridge/data/`（已在 `.gitignore` 忽略，禁止提交真实经营数据）。`bg.js` 的 `normBridgeUrl()` 强制限定 `127.0.0.1` / `localhost` 回环地址，改配置时不要放开到公网域名。
 - 「＋ 加入清单」（`#rmToList`）只在 `formMode==="rec" && !editingId` 时显示：编辑已有记录是既成事实，不能退回待办；计划编辑模式下它也必须隐藏，保存计划走 `#rmSave`。
 - 计划导出 Excel 是**手写 xlsx**（`plXlsxBytes()` + `plZip()` + `plCrc32()`），不引第三方库：ZIP 用 store 方式（不压缩），6 个部件（`[Content_Types].xml`、`_rels/.rels`、`xl/workbook.xml`、`xl/_rels/workbook.xml.rels`、`xl/styles.xml`、`xl/worksheets/sheet1.xml`）。改样式时 `styles.xml` 的 `cellXfs` 索引要和 `plSheetXml()` 里的 `s=1/2/3` 对齐（1 表头、2 正文、3 斑马纹）。表头列定义在 `PL_COLS`，改表头只改这一处，列宽跟着走。数据行不写 `ht`，交给 Excel 自动行高，否则长文本会被截断。
 - 复制链接 ID 统一走全局 `document` 捕获阶段的 `.cpy[data-cpy]` 监听（`copyText`），新增复制入口只要输出 `<span class="cpy" data-cpy="值">⧉</span>`，不要另写 click handler；空值不要输出这个 span。

@@ -975,12 +975,13 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-02 v3.7.1：亏损行底色并入视图设置（可关）；修抓取中点取消后进度胶囊不消失的问题（取消现在会真正中断后台跑批）。v3.7.0：明细表加视图设置（数据条/行高）、亏损行底色、固定图片与链接ID列；图表悬停十字线且调整标记可跳转；海报墙筛选改胶囊；抓取与导入有进度反馈；移除诊断工具">v3.7.1</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-09 v3.8.0：新增「🤖 AI 诊断」与「本地 Agent 接口」（Edge/Chrome 插件版）：内置本地体检引擎（3天连亏 / 30·100·200 大额亏损 / 利润率超30%且稳定成交防虚假高利）+ 三本档案（硬标准预设、个人操盘习惯本、实战画像）+ 通用 OpenAI 兼容 API 直连与6桶诊断卡片（联动抽屉、一键转调整计划、判得不对纠偏学习）+ 127.0.0.1 本地 HTTP/MCP 接口供 Codex/WorkBuddy 读写与回推；预设与习惯纳入坚果云云同步（syncFormat v2）">v3.8.0</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
     <button type="button" class="vtab on" data-view="detail" role="tab" aria-selected="true">📋 明细</button>
     <button type="button" class="vtab" data-view="sum" role="tab" aria-selected="false">📊 汇总</button>
     <button type="button" class="vtab" data-view="ledger" role="tab" aria-selected="false">🗂 付费调整记录<span id="ledgerCnt" class="vcount">0</span></button>
+    <button type="button" class="vtab hidden" id="tabAi" data-view="ai" role="tab" aria-selected="false">🤖 AI 诊断<span id="aiBadge" class="vcount" style="display:none">0</span></button>
   </div>
   <div class="topacts">
     <button class="btn primary" id="btnImport" title="支持 Excel(.xlsx) 与 CSV，拖进页面也可以">📂 导入表格</button>
@@ -1120,6 +1121,9 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
   <div class="lc-stats" id="lgStats"></div>
   <div class="lc-body" id="lgList"></div>
 </div>
+
+<!-- AI 诊断视图（仅插件版由 ai.js 挂载，单文件版保持隐藏） -->
+<div class="sumwrap hidden" id="aiWrap"></div>
 
 <div class="pager" id="pager">
   <span id="rowCount"></span>
@@ -1469,6 +1473,7 @@ document.addEventListener("click", e => {
   if(tf) tf.innerHTML = "";
   if(mt) mt.classList.add("hidden");
   try{ switchView("detail"); buildColPop(); render(); }catch(err){ console.error(err); }
+  try{ window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:"table-clear"}})); }catch(_){}
   toast("已清除保存的表格数据", {kind:"warn", action:{label:"撤销", fn:()=>{
     if(snap.text){ loadCSVText(snap.text, snap.name); toast("已恢复表格",{kind:"ok"}); return; }
     ROWS=snap.rows; HEADERS=snap.headers; visibleCols=snap.cols; colFilters=snap.filters; searchText=snap.search;
@@ -1526,6 +1531,7 @@ function loadCSVText(text, name){
     : `已加载「${name||"内嵌数据"}」：${ROWS.length} 行 × ${HEADERS.length} 列` + (missing.length?`（缺少列：${missing.join("、")}）`:""));
   tableCacheSet(text, name);
   lastTableText = text; lastTableName = name || "";
+  try{ window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:_restoring?"table-restore":"table"}})); }catch(_){}
 }
 
 /* ================= 表格导入：CSV / XLSX ================= */
@@ -4111,7 +4117,7 @@ function mpOpen(cfg){
     document.body.appendChild(pop);
     document.addEventListener("mousedown",e=>{
       const p=document.getElementById("mpPop");
-      if(p&&p.style.display==="flex"&&!p.contains(e.target)&&!e.target.closest("#dShopBtn,#dLinkBtn,#dateShopBtn,#dateLinkBtn")) p.style.display="none";
+      if(p&&p.style.display==="flex"&&!p.contains(e.target)&&!e.target.closest("#dShopBtn,#dLinkBtn,#dateShopBtn,#dateLinkBtn,#lgShopBtn,#aiShopBtn")) p.style.display="none";
     });
   }
   let sel=new Set(cfg.sel||[]);
@@ -4416,7 +4422,6 @@ let fpopPressed=false;   // mousedown 时是否按在筛选弹窗内（日历重
 document.addEventListener("mousedown",e=>{ fpopPressed=!!e.target.closest("#fpop"); });
 document.addEventListener("click",e=>{
   if(!e.target.closest("#colPop")&&!e.target.closest("#btnCols")) hideColPop();
-  if(!e.target.closest("#viewPop")&&!e.target.closest("#btnView")) hideViewPop();
   const fp=document.getElementById("fpop");
   if(fp&&!fpopPressed&&!fp.contains(e.target)&&!e.target.closest(".ficon")) fp.remove();
 });
@@ -4544,6 +4549,8 @@ function showViewPop(anchor){
   pop.style.left=left+"px"; pop.style.top=Math.min(r.bottom+6,innerHeight-260)+"px";
 }
 function hideViewPop(){ const p=$("viewPop"); if(p) p.style.display="none"; }
+/* 点外面关闭「视图设置」：hideViewPop 在本模块闭包内，监听也必须挂在这里，放到全局会每次点击报 ReferenceError */
+document.addEventListener("click",e=>{ if(!e.target.closest("#viewPop")&&!e.target.closest("#btnView")) hideViewPop(); });
 $("btnView").onclick=e=>{ e.stopPropagation(); const p=$("viewPop"); if(p.style.display==="flex") hideViewPop(); else showViewPop(e.currentTarget); };
 $("viewClose").onclick=hideViewPop;
 $("swBars").onclick=()=>{ dataBars=!dataBars; viewPrefsSave(); applyViewPrefs(); };
@@ -5550,6 +5557,8 @@ function planAdd(data,extra){
   planList.push(item);
   saveShopFromRec(data);
   savePlans(); paintPlanCnt();
+  try{ window.dispatchEvent(new CustomEvent("board:plan-added",{detail:{plan:item}})); }catch(_){}
+  try{ window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:"plan"}})); }catch(_){}
   return item;
 }
 
@@ -5638,7 +5647,7 @@ function renderPlanList(){
     const reason=p.reason?`<div class="plnote"><em>为什么改</em>${H(p.reason)}</div>`:"";
     const next=p.next?`<div class="plnote"><em>后续计划</em>${H(p.next)}</div>`:"";
     const built=planBuiltAt(p);
-    const fromRec=p.src==="rec"?`<span class="plfrom" title="在「记一笔」里点「加入清单」存进来的">来自记一笔</span>`:"";
+    const fromRec=p.src==="rec"?`<span class="plfrom" title="在「记一笔」里点「加入清单」存进来的">来自记一笔</span>`:(p.src==="ai"?`<span class="plfrom" title="由 AI 诊断或本地 Agent 提议并经确认写入">来自 AI 建议</span>`:"");
     const pid=String(p.linkId||"");
     const idCopy=pid?`<span class="cpy" data-cpy="${H(pid)}" title="点击复制链接ID">⧉</span>`:"";
     return `<div class="plcard" data-plan-id="${id}">
@@ -5973,6 +5982,17 @@ el("lgFile").addEventListener("change",e=>{
 /* ---------- 视图切换接管 ---------- */
 const __switchView=switchView;
 switchView=function(v){
+  const aw=el("aiWrap");
+  if(v==="ai"){
+    viewMode="ai";
+    paintTopbarMode("ai");
+    paintViewTabs("ai");
+    ["statsBar","tableWrap","pager","sumWrap","dateCtrl","dateSumTableWrap","ledgerWrap"].forEach(id=>{ const n=el(id); if(n) n.classList.add("hidden"); });
+    if(aw) aw.classList.remove("hidden");
+    try{ window.dispatchEvent(new CustomEvent("board:view",{detail:{view:"ai"}})); }catch(_){}
+    return;
+  }
+  if(aw) aw.classList.add("hidden");
   if(v==="ledger"){
     viewMode="ledger";
     paintTopbarMode("ledger");
@@ -5980,10 +6000,12 @@ switchView=function(v){
     ["statsBar","tableWrap","pager","sumWrap","dateCtrl","dateSumTableWrap"].forEach(id=>{ const n=el(id); if(n) n.classList.add("hidden"); });
     el("ledgerWrap").classList.remove("hidden");
     renderLedger();
+    try{ window.dispatchEvent(new CustomEvent("board:view",{detail:{view:"ledger"}})); }catch(_){}
     return;
   }
   el("ledgerWrap").classList.add("hidden");
   __switchView(v);
+  try{ window.dispatchEvent(new CustomEvent("board:view",{detail:{view:v}})); }catch(_){}
 };
 
 const __loadCSVText=loadCSVText;
@@ -5998,6 +6020,7 @@ function refreshAll(){
   if(viewMode==="ledger") renderLedger();
   if(typeof V!=="undefined"&&V&&el("drawer").classList.contains("open")){ try{ renderV(); }catch(e){} }
   el("ledgerCnt").textContent=recList.length;
+  try{ window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:"record"}})); }catch(_){}
 }
 
 /* 折线图上要标记的调整日：链接主体→该链接记录；店铺主体→该店铺所有链接的记录 */
@@ -6040,9 +6063,39 @@ document.addEventListener("click",e=>{
   if(typeof V!=="undefined"&&V) renderV();
 },true);
 
+/* ---------- 看板桥接接口（供扩展专属模块如 ai.js 读取数据与复用组件） ---------- */
+window.__board={
+  getRows:()=>ROWS,
+  getHeaders:()=>HEADERS,
+  getTableMeta:()=>tableMetaGet(),
+  getRecords:()=>recList,
+  getPlans:()=>planList,
+  getShops:()=>shops,
+  getView:()=>viewMode,
+  getWinDays:()=>winDays,
+  toNum:toNum,
+  fmtMoney:fmtMoney,
+  calcRoi:calcRoi,
+  splitShop:splitShop,
+  shopLabel:shopLabel,
+  imgOf:imgOf,
+  effect:effect,
+  verdict:verdict,
+  openLink:id=>openRecPanel(id),
+  openNewPlan:pre=>openForm(pre||{},"plan"),
+  addPlanDirect:(data,extra)=>{ const it=planAdd(data,extra); renderPlanList(); return it; },
+  openPlans:()=>openPlans(),
+  switchView:v=>switchView(v),
+  openMultiPick:cfg=>mpOpen(cfg),
+  toast:(msg,opt)=>toast(msg,opt),
+  progress:progress,
+  showLightbox:src=>{ if(!src) return; const lb=document.getElementById("lightbox"); if(lb){ document.getElementById("lightboxImg").src=src; lb.style.display="flex"; } }
+};
+
 /* ---------- 初始化 ---------- */
 paintWinChips();
 el("ledgerCnt").textContent=recList.length;
+try{ window.dispatchEvent(new CustomEvent("board:ready")); }catch(_){}
 })();
 
 updateSortInfo();

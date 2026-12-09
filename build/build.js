@@ -142,6 +142,8 @@ const appHtml = `${headOut}\n${markup.trimEnd()}
 <script src="app.js"></script>
 <script src="sync.js"></script>
 <script src="import.js"></script>
+<script src="ai-core.js"></script>
+<script src="ai.js"></script>
 </body>
 </html>
 `;

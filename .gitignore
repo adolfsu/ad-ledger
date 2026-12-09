@@ -15,3 +15,6 @@ _dom*.txt
 .idea/
 .DS_Store
 Thumbs.db
+
+# 本地 Agent 接口运行数据（含经营明细，不进仓库）
+bridge/data/

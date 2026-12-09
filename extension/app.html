@@ -977,12 +977,13 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-02 v3.7.1：亏损行底色并入视图设置（可关）；修抓取中点取消后进度胶囊不消失的问题（取消现在会真正中断后台跑批）。v3.7.0：明细表加视图设置（数据条/行高）、亏损行底色、固定图片与链接ID列；图表悬停十字线且调整标记可跳转；海报墙筛选改胶囊；抓取与导入有进度反馈；移除诊断工具">v3.7.1</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-09 v3.8.0：新增「🤖 AI 诊断」与「本地 Agent 接口」（Edge/Chrome 插件版）：内置本地体检引擎（3天连亏 / 30·100·200 大额亏损 / 利润率超30%且稳定成交防虚假高利）+ 三本档案（硬标准预设、个人操盘习惯本、实战画像）+ 通用 OpenAI 兼容 API 直连与6桶诊断卡片（联动抽屉、一键转调整计划、判得不对纠偏学习）+ 127.0.0.1 本地 HTTP/MCP 接口供 Codex/WorkBuddy 读写与回推；预设与习惯纳入坚果云云同步（syncFormat v2）">v3.8.0</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
     <button type="button" class="vtab on" data-view="detail" role="tab" aria-selected="true">📋 明细</button>
     <button type="button" class="vtab" data-view="sum" role="tab" aria-selected="false">📊 汇总</button>
     <button type="button" class="vtab" data-view="ledger" role="tab" aria-selected="false">🗂 付费调整记录<span id="ledgerCnt" class="vcount">0</span></button>
+    <button type="button" class="vtab hidden" id="tabAi" data-view="ai" role="tab" aria-selected="false">🤖 AI 诊断<span id="aiBadge" class="vcount" style="display:none">0</span></button>
   </div>
   <div class="topacts">
     <button class="btn primary" id="btnImport" title="支持 Excel(.xlsx) 与 CSV，拖进页面也可以">📂 导入表格</button>
@@ -1123,6 +1124,9 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
   <div class="lc-body" id="lgList"></div>
 </div>
 
+<!-- AI 诊断视图（仅插件版由 ai.js 挂载，单文件版保持隐藏） -->
+<div class="sumwrap hidden" id="aiWrap"></div>
+
 <div class="pager" id="pager">
   <span id="rowCount"></span>
   <button id="pgFirst">« 首页</button>
@@ -1255,5 +1259,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <script src="app.js"></script>
 <script src="sync.js"></script>
 <script src="import.js"></script>
+<script src="ai-core.js"></script>
+<script src="ai.js"></script>
 </body>
 </html>

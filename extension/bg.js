@@ -20,7 +20,27 @@ const K = {
   recs: "adlog_records_v2",
   shops: "adlog_shops_v1",
   imgs: "adlog_linkimgs_v1",
-  prefs: "plb_prefs_v1"
+  prefs: "plb_prefs_v1",
+  aiProfile: "adlog_ai_profile_v1"
+};
+const AI_CFG_KEY = "adledger_ai_cfg_v1";
+const BRIDGE_CFG_KEY = "adledger_bridge_cfg_v1";
+const AI_DEF = {
+  provider: "deepseek",
+  baseUrl: "https://api.deepseek.com/v1",
+  apiKey: "",
+  model: "deepseek-chat",
+  batchSize: 15,
+  temperature: 0.2,
+  maskShop: false,
+  timeoutSec: 90
+};
+const BRIDGE_DEF = {
+  enabled: true,
+  url: "http://127.0.0.1:3847",
+  token: "",
+  autoPush: true,
+  pollSec: 10
 };
 const TOMB_TTL = 90 * 864e5;
 /* 聚水潭导出文件监听：只认这些域名下载的 Excel / CSV */
@@ -204,7 +224,7 @@ async function putRemote(cfg, data, etag, remoteEnc) {
 
 /* ---------------- 本地数据 ---------------- */
 async function readLocal() {
-  const kv = await chrome.storage.local.get([K.recs, K.shops, K.imgs, K.prefs]);
+  const kv = await chrome.storage.local.get([K.recs, K.shops, K.imgs, K.prefs, K.aiProfile]);
   const pj = (s, def) => {
     try {
       const v = JSON.parse(s || "");
@@ -216,11 +236,89 @@ async function readLocal() {
     records: Array.isArray(recs) ? recs : [],
     shops: pj(kv[K.shops], {}),
     imgs: pj(kv[K.imgs], {}),
-    prefs: pj(kv[K.prefs], {})
+    prefs: pj(kv[K.prefs], {}),
+    aiProfile: pj(kv[K.aiProfile], null)
   };
 }
 const recStamp = (r) =>
   Date.parse(r.updatedAt || r.createdAt || r.time || "") || 0;
+
+/* AI 档案（预设分析方案 + 个人操盘习惯本 + 纠偏反馈）记录级合并，兼容不含此字段的旧云端文件 */
+function mergeAiProfile(localP, remoteP) {
+  const hasL = localP && typeof localP === "object";
+  const hasR = remoteP && typeof remoteP === "object";
+  if (!hasL && !hasR) return null;
+  if (!hasR) return localP;
+  if (!hasL) return remoteP;
+
+  const mergeTomb = (a, b) => {
+    const out = Object.assign({}, a || {});
+    for (const id in (b || {})) out[id] = Math.max(out[id] || 0, b[id] || 0);
+    return out;
+  };
+  const delPresets = mergeTomb(localP.deletedPresetIds, remoteP.deletedPresetIds);
+  const delHabits = mergeTomb(localP.deletedHabitIds, remoteP.deletedHabitIds);
+  const stampOf = (o) => {
+    if (!o) return 0;
+    if (typeof o.updatedAt === "number") return o.updatedAt;
+    return Date.parse(o.updatedAt || o.createdAt || "") || 0;
+  };
+
+  const pMap = new Map();
+  const putPreset = (p) => {
+    if (!p || !p.id) return;
+    const id = String(p.id);
+    const ts = stampOf(p);
+    if (delPresets[id] && delPresets[id] >= ts) return;
+    const old = pMap.get(id);
+    if (!old || ts >= stampOf(old)) pMap.set(id, p);
+  };
+  (Array.isArray(remoteP.presets) ? remoteP.presets : []).forEach(putPreset);
+  (Array.isArray(localP.presets) ? localP.presets : []).forEach(putPreset);
+  const presets = Array.from(pMap.values());
+
+  const hMap = new Map();
+  const putHabit = (h) => {
+    if (!h || !h.id || !h.text) return;
+    const id = String(h.id);
+    const ts = stampOf(h);
+    if (delHabits[id] && delHabits[id] >= ts) return;
+    const old = hMap.get(id);
+    if (!old || ts >= stampOf(old)) hMap.set(id, h);
+  };
+  (Array.isArray(remoteP.habits) ? remoteP.habits : []).forEach(putHabit);
+  (Array.isArray(localP.habits) ? localP.habits : []).forEach(putHabit);
+  const habits = Array.from(hMap.values());
+
+  const fMap = new Map();
+  const putFb = (f) => {
+    if (!f || !f.id) return;
+    const id = String(f.id);
+    const old = fMap.get(id);
+    if (!old || (Number(f.at) || 0) >= (Number(old.at) || 0)) fMap.set(id, f);
+  };
+  (Array.isArray(remoteP.feedback) ? remoteP.feedback : []).forEach(putFb);
+  (Array.isArray(localP.feedback) ? localP.feedback : []).forEach(putFb);
+  const feedback = Array.from(fMap.values())
+    .sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))
+    .slice(0, 100);
+
+  let activePresetId = localP.activePresetId || remoteP.activePresetId || "";
+  if (presets.length && !presets.some((p) => p.id === activePresetId)) {
+    activePresetId = presets[0].id;
+  }
+
+  return {
+    v: Math.max(Number(localP.v) || 1, Number(remoteP.v) || 1),
+    updatedAt: Math.max(Number(localP.updatedAt) || 0, Number(remoteP.updatedAt) || 0),
+    activePresetId,
+    presets,
+    habits,
+    feedback,
+    deletedPresetIds: pruneTomb(delPresets),
+    deletedHabitIds: pruneTomb(delHabits)
+  };
+}
 
 /* ---------------- 合并 ---------------- */
 function mergeData(local, remote, meta) {
@@ -276,7 +374,10 @@ function mergeData(local, remote, meta) {
   /* 偏好：设备各自的界面偏好不互相覆盖，本机为空时才用远端的 */
   const prefs = Object.keys(local.prefs || {}).length ? local.prefs : (remote.prefs || {});
 
-  return { records, shops, imgs, prefs, tombstones: tomb, tombAdded };
+  /* AI 分析预设与个人操盘习惯本：按条目合并，兼容不含此字段的旧云端文件 */
+  const aiProfile = mergeAiProfile(local.aiProfile, remote.aiProfile);
+
+  return { records, shops, imgs, prefs, aiProfile, tombstones: tomb, tombAdded };
 }
 
 function pruneTomb(tomb) {
@@ -289,7 +390,7 @@ function pruneTomb(tomb) {
 /* ---------------- 主流程 ---------------- */
 let running = null;
 
-const dataHash = (d) => stable({ r: byId(d.records), s: d.shops, i: d.imgs, p: d.prefs });
+const dataHash = (d) => stable({ r: byId(d.records), s: d.shops, i: d.imgs, p: d.prefs, ap: d.aiProfile || null });
 
 async function syncNow() {
   if (running) return running;
@@ -323,7 +424,8 @@ async function syncNow() {
       !sameRecs(local.records, merged.records) ||
       !same(local.shops, merged.shops) ||
       !same(local.imgs, merged.imgs) ||
-      !same(local.prefs, merged.prefs);
+      !same(local.prefs, merged.prefs) ||
+      !same(local.aiProfile || null, merged.aiProfile || null);
 
     if (localChanged) {
       const patch = {};
@@ -331,6 +433,9 @@ async function syncNow() {
       if (!same(local.shops, merged.shops)) patch[K.shops] = JSON.stringify(merged.shops);
       if (!same(local.imgs, merged.imgs)) patch[K.imgs] = JSON.stringify(merged.imgs);
       if (!same(local.prefs, merged.prefs)) patch[K.prefs] = JSON.stringify(merged.prefs);
+      if (!same(local.aiProfile || null, merged.aiProfile || null) && merged.aiProfile) {
+        patch[K.aiProfile] = JSON.stringify(merged.aiProfile);
+      }
       await sset(patch);
       /* 通知已打开的页面：数据变了，刷新一下才不会拿旧数据继续写 */
       chrome.runtime.sendMessage({ type: "sync:applied", count: merged.records.length }).catch(() => {});
@@ -339,13 +444,14 @@ async function syncNow() {
     const build = (m) => ({
       app: "ads-change-log",
       version: 3,
-      syncFormat: 1,
+      syncFormat: 2,
       exportedAt: new Date().toISOString(),
       device: meta.deviceId || "",
       shops: m.shops,
       records: m.records,
       linkImgs: m.imgs,
       prefs: m.prefs,
+      aiProfile: m.aiProfile || null,
       tombstones: pruneTomb(m.tombstones)
     });
 
@@ -360,7 +466,8 @@ async function syncNow() {
          localChanged ||
          !sameRecs(remote.records || [], merged.records) ||
          !same(remote.shops || {}, merged.shops) ||
-         !same(remote.linkImgs || remote.imgs || {}, merged.imgs));
+         !same(remote.linkImgs || remote.imgs || {}, merged.imgs) ||
+         !same(remote.aiProfile || null, merged.aiProfile || null));
 
     let pushed = false, newEtag = etag;
     if (needPush) {
@@ -385,6 +492,9 @@ async function syncNow() {
           if (!sameRecs(local2.records, merged2.records)) patch2[K.recs] = JSON.stringify(merged2.records);
           if (!same(local2.shops, merged2.shops)) patch2[K.shops] = JSON.stringify(merged2.shops);
           if (!same(local2.imgs, merged2.imgs)) patch2[K.imgs] = JSON.stringify(merged2.imgs);
+          if (!same(local2.aiProfile || null, merged2.aiProfile || null) && merged2.aiProfile) {
+            patch2[K.aiProfile] = JSON.stringify(merged2.aiProfile);
+          }
           if (Object.keys(patch2).length) await sset(patch2);
         }
         newEtag = res.etag || newEtag;
@@ -790,6 +900,236 @@ async function jstRun(cond) {
   }
 }
 
+/* ---------------- AI 通用接口代理（OpenAI 兼容协议） ----------------
+ * 后台发请求彻底免跨域；API Key 仅存本机 chrome.storage.local，绝不进云同步。
+ * 支持按 runId 中断（AbortController），点取消会立刻打断正在飞的请求。
+ */
+const aiControllers = new Map();
+
+async function getAiCfg() {
+  const saved = (await sget(AI_CFG_KEY)) || {};
+  return Object.assign({}, AI_DEF, saved);
+}
+function maskKey(k) {
+  const s = String(k || "").trim();
+  if (!s) return "";
+  if (s.length <= 8) return "••••";
+  return s.slice(0, 4) + "…" + s.slice(-4);
+}
+function publicAiCfg(c) {
+  return {
+    provider: c.provider || "deepseek",
+    baseUrl: c.baseUrl || "",
+    model: c.model || "",
+    batchSize: Number(c.batchSize) || 15,
+    temperature: typeof c.temperature === "number" ? c.temperature : 0.2,
+    maskShop: !!c.maskShop,
+    timeoutSec: Number(c.timeoutSec) || 90,
+    hasKey: !!c.apiKey,
+    keyPreview: maskKey(c.apiKey)
+  };
+}
+function normAiChatUrl(raw) {
+  const s = String(raw || "").trim().replace(/\/+$/, "");
+  if (!s) throw new Error("请先填写接口地址（Base URL）");
+  if (!/^https?:\/\//i.test(s)) throw new Error("接口地址必须以 http:// 或 https:// 开头");
+  if (/\/chat\/completions$/i.test(s)) return s;
+  if (/\/(v\d+[a-z0-9.-]*|openai|compatible-mode\/v\d+|api\/v\d+|paas\/v\d+)$/i.test(s)) {
+    return s + "/chat/completions";
+  }
+  return s + "/v1/chat/completions";
+}
+function isLocalLoopbackUrl(u) {
+  try {
+    const p = new URL(u);
+    return (p.protocol === "http:" || p.protocol === "https:") &&
+      (p.hostname === "127.0.0.1" || p.hostname === "localhost");
+  } catch (_) {
+    return false;
+  }
+}
+function regAiCtrl(runId, ctrl) {
+  const key = String(runId || "default");
+  if (!aiControllers.has(key)) aiControllers.set(key, new Set());
+  aiControllers.get(key).add(ctrl);
+}
+function unregAiCtrl(runId, ctrl) {
+  const key = String(runId || "default");
+  const set = aiControllers.get(key);
+  if (set) {
+    set.delete(ctrl);
+    if (!set.size) aiControllers.delete(key);
+  }
+}
+function abortAiRun(runId) {
+  const keys = runId ? [String(runId)] : Array.from(aiControllers.keys());
+  for (const k of keys) {
+    const set = aiControllers.get(k);
+    if (!set) continue;
+    for (const c of set) { try { c.abort(); } catch (_) {} }
+    aiControllers.delete(k);
+  }
+}
+async function resolveAiCfg(input) {
+  const cfg = await getAiCfg();
+  if (input && typeof input === "object") {
+    if (input.provider != null) cfg.provider = String(input.provider).trim();
+    if (input.baseUrl != null) cfg.baseUrl = String(input.baseUrl).trim();
+    if (input.model != null) cfg.model = String(input.model).trim();
+    if (input.apiKey) cfg.apiKey = String(input.apiKey).trim();
+    if (input.clearKey) cfg.apiKey = "";
+    if (input.batchSize != null) cfg.batchSize = Math.max(5, Math.min(40, Number(input.batchSize) || 15));
+    if (input.temperature != null) cfg.temperature = Math.max(0, Math.min(1.5, Number(input.temperature)));
+    if (input.maskShop != null) cfg.maskShop = !!input.maskShop;
+    if (input.timeoutSec != null) cfg.timeoutSec = Math.max(15, Math.min(300, Number(input.timeoutSec) || 90));
+  }
+  return cfg;
+}
+async function aiChatRequest(opt) {
+  const cfg = await resolveAiCfg(opt && opt.cfg);
+  const endpoint = normAiChatUrl(cfg.baseUrl);
+  if (!cfg.model) throw new Error("请先填写模型名称（如 deepseek-chat）");
+  if (!cfg.apiKey && cfg.provider !== "ollama" && !isLocalLoopbackUrl(endpoint)) {
+    throw new Error("请先在「AI 设置」里填写 API Key");
+  }
+  const runId = (opt && opt.runId) || ("r_" + Date.now());
+  const ctrl = new AbortController();
+  regAiCtrl(runId, ctrl);
+  const timeoutMs = (Number(opt && opt.timeoutSec) || Number(cfg.timeoutSec) || 90) * 1000;
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (_) {} }, timeoutMs);
+  const headers = { "Content-Type": "application/json" };
+  if (cfg.apiKey) headers["Authorization"] = "Bearer " + cfg.apiKey;
+  const bodyObj = {
+    model: cfg.model,
+    messages: (opt && opt.messages) || [],
+    temperature: (opt && opt.temperature != null) ? opt.temperature : cfg.temperature
+  };
+  if (opt && opt.maxTokens) bodyObj.max_tokens = opt.maxTokens;
+  if (opt && opt.jsonMode) bodyObj.response_format = { type: "json_object" };
+
+  try {
+    let resp = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(bodyObj),
+      signal: ctrl.signal,
+      cache: "no-store",
+      credentials: "omit"
+    });
+    /* 部分中转站或旧模型不支持 response_format=json_object，400 时自动去掉重发一次 */
+    if (!resp.ok && resp.status === 400 && bodyObj.response_format) {
+      const errTxt = await resp.text().catch(() => "");
+      if (/response_format|json_object|unsupported/i.test(errTxt)) {
+        delete bodyObj.response_format;
+        resp = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(bodyObj),
+          signal: ctrl.signal,
+          cache: "no-store",
+          credentials: "omit"
+        });
+      } else {
+        throw new Error("请求参数被拒（HTTP 400）：" + errTxt.slice(0, 220));
+      }
+    }
+    const text = await resp.text();
+    if (!resp.ok) {
+      let detail = text.slice(0, 220);
+      try {
+        const ej = JSON.parse(text);
+        if (ej && ej.error && ej.error.message) detail = ej.error.message;
+        else if (ej && ej.message) detail = ej.message;
+      } catch (_) {}
+      if (resp.status === 401 || resp.status === 403) throw new Error("API Key 认证失败（HTTP " + resp.status + "）：" + detail);
+      if (resp.status === 404) throw new Error("接口地址或模型不存在（HTTP 404）：" + detail);
+      if (resp.status === 429) throw new Error("请求限流或账户余额不足（HTTP 429）：" + detail);
+      throw new Error("AI 接口返回异常（HTTP " + resp.status + "）：" + detail);
+    }
+    let json;
+    try { json = JSON.parse(text); } catch (_) {
+      throw new Error("AI 接口返回的不是合法 JSON（开头：" + text.slice(0, 120) + "）");
+    }
+    const choice = json && Array.isArray(json.choices) && json.choices[0];
+    const msgObj = choice && choice.message;
+    const content = msgObj && typeof msgObj.content === "string"
+      ? msgObj.content
+      : (msgObj && typeof msgObj.reasoning_content === "string" ? msgObj.reasoning_content : "");
+    if (!content) throw new Error("AI 返回内容为空，请检查模型名是否正确");
+    return {
+      ok: true,
+      content,
+      usage: json.usage || null,
+      model: json.model || cfg.model
+    };
+  } catch (e) {
+    if (ctrl.signal.aborted) {
+      if (timedOut) throw new Error("请求超时（超过 " + Math.round(timeoutMs / 1000) + " 秒），可调小「每批链接数」后重试");
+      const err = new Error("已取消分析");
+      err.canceled = true;
+      throw err;
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    unregAiCtrl(runId, ctrl);
+  }
+}
+
+/* ---------------- 本地 Agent 接口通道（127.0.0.1 HTTP Bridge） ----------------
+ * 严格限定本机回环地址，确保经营数据不会误发到外网。
+ */
+async function getBridgeCfg() {
+  const saved = (await sget(BRIDGE_CFG_KEY)) || {};
+  return Object.assign({}, BRIDGE_DEF, saved);
+}
+function normBridgeUrl(raw) {
+  const s = String(raw || BRIDGE_DEF.url).trim().replace(/\/+$/, "");
+  if (!isLocalLoopbackUrl(s)) {
+    throw new Error("为保护经营数据安全，本地接口地址仅允许 http://127.0.0.1 或 http://localhost");
+  }
+  return s;
+}
+async function bridgeFetch(cfg, path, opt) {
+  opt = opt || {};
+  const base = normBridgeUrl(cfg.url);
+  const ctrl = new AbortController();
+  const ms = opt.timeoutMs || 10000;
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, ms);
+  const headers = Object.assign({}, opt.headers || {});
+  if (cfg.token) headers["X-Bridge-Token"] = cfg.token;
+  if (opt.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json; charset=utf-8";
+  try {
+    const r = await fetch(base + path, {
+      method: opt.method || "GET",
+      headers,
+      body: opt.body,
+      signal: ctrl.signal,
+      cache: "no-store",
+      credentials: "omit"
+    });
+    const txt = await r.text();
+    let data = null;
+    try { data = txt ? JSON.parse(txt) : null; } catch (_) {}
+    if (!r.ok) {
+      const m = (data && (data.msg || data.error)) || ("HTTP " + r.status);
+      if (r.status === 401 || r.status === 403) throw new Error("本地接口令牌不匹配（HTTP " + r.status + "）");
+      throw new Error(m);
+    }
+    return { ok: true, data };
+  } catch (e) {
+    if (ctrl.signal.aborted) throw new Error("连接本地接口超时（请确认已双击运行「启动本地AI接口.bat」）");
+    const msg = String((e && e.message) || e);
+    if (/Failed to fetch|NetworkError|ERR_CONNECTION/i.test(msg)) {
+      throw new Error("本地接口未启动（请双击项目根目录的「启动本地AI接口.bat」）");
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /* ---------------- 消息接口 ---------------- */
 function reply(fn, sendResponse) {
   Promise.resolve()
@@ -966,6 +1306,106 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     jstAbort = true;
     sendResponse({ ok: true });
     return false;
+  }
+
+  /* ---------------- AI 接口消息 ---------------- */
+  if (type === "ai:getCfg") {
+    return reply(async () => ({ ok: true, cfg: publicAiCfg(await getAiCfg()) }), sendResponse);
+  }
+  if (type === "ai:saveCfg") {
+    return reply(async () => {
+      const next = await resolveAiCfg(msg.cfg);
+      await sset({ [AI_CFG_KEY]: next });
+      return { ok: true, cfg: publicAiCfg(next) };
+    }, sendResponse);
+  }
+  if (type === "ai:test") {
+    return reply(async () => {
+      const res = await aiChatRequest({
+        cfg: msg.cfg,
+        runId: "test_" + Date.now(),
+        timeoutSec: 25,
+        maxTokens: 20,
+        temperature: 0,
+        messages: [
+          { role: "system", content: "You are a connection test assistant. Reply with OK only." },
+          { role: "user", content: "Reply OK" }
+        ]
+      });
+      return { ok: true, msg: "连接正常（模型：" + res.model + "）", model: res.model };
+    }, sendResponse);
+  }
+  if (type === "ai:chat") {
+    return reply(async () => aiChatRequest(msg), sendResponse);
+  }
+  if (type === "ai:abort") {
+    abortAiRun(msg.runId);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  /* ---------------- 本地 Agent 接口消息 ---------------- */
+  if (type === "bridge:getCfg") {
+    return reply(async () => ({ ok: true, cfg: await getBridgeCfg() }), sendResponse);
+  }
+  if (type === "bridge:saveCfg") {
+    return reply(async () => {
+      const old = await getBridgeCfg();
+      const c = msg.cfg || {};
+      const next = Object.assign({}, old, {
+        enabled: c.enabled != null ? !!c.enabled : old.enabled,
+        url: normBridgeUrl(c.url || old.url),
+        token: c.token != null ? String(c.token).trim() : old.token,
+        autoPush: c.autoPush != null ? !!c.autoPush : old.autoPush,
+        pollSec: c.pollSec != null ? Math.max(5, Math.min(120, Number(c.pollSec) || 10)) : old.pollSec
+      });
+      await sset({ [BRIDGE_CFG_KEY]: next });
+      return { ok: true, cfg: next };
+    }, sendResponse);
+  }
+  if (type === "bridge:ping") {
+    return reply(async () => {
+      const cfg = Object.assign(await getBridgeCfg(), msg.cfg || {});
+      const r = await bridgeFetch(cfg, "/api/health", { timeoutMs: 3500 });
+      return { ok: true, health: r.data };
+    }, sendResponse);
+  }
+  if (type === "bridge:push") {
+    return reply(async () => {
+      const cfg = await getBridgeCfg();
+      if (!cfg.enabled && !msg.force) return { ok: false, skipped: true, msg: "本地接口未启用" };
+      const r = await bridgeFetch(cfg, "/api/sync", {
+        method: "POST",
+        body: JSON.stringify(msg.payload || {}),
+        timeoutMs: 20000
+      });
+      return { ok: true, res: r.data };
+    }, sendResponse);
+  }
+  if (type === "bridge:pull") {
+    return reply(async () => {
+      const cfg = await getBridgeCfg();
+      const [diag, prop] = await Promise.all([
+        bridgeFetch(cfg, "/api/diagnosis", { timeoutMs: 5000 }).catch(() => ({ ok: false, data: null })),
+        bridgeFetch(cfg, "/api/proposals", { timeoutMs: 5000 }).catch(() => ({ ok: false, data: null }))
+      ]);
+      return {
+        ok: true,
+        diagnosis: diag.ok ? diag.data : null,
+        proposals: prop.ok ? prop.data : null
+      };
+    }, sendResponse);
+  }
+  if (type === "bridge:ack") {
+    return reply(async () => {
+      const cfg = await getBridgeCfg();
+      const r = await bridgeFetch(cfg, "/api/proposals/ack", {
+        method: "POST",
+        body: JSON.stringify(msg.payload || {}),
+        timeoutMs: 5000
+      });
+      return { ok: true, res: r.data };
+    }, sendResponse);
   }
 
   return false;
