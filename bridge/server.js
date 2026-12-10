@@ -23,11 +23,11 @@ const path = require("path");
 const { URL } = require("url");
 
 const HOST = "127.0.0.1";
-const PORT = Number(process.env.PORT) || 3847;
-const TOKEN = String(process.env.BRIDGE_TOKEN || "").trim();
-const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, "data"));
+const startedAt = Date.now();
+const { port: PORT, token: TOKEN, dataDir: DATA_DIR } = require("./settings.js");
 const MAX_BODY_BYTES = 64 * 1024 * 1024; // 64 MB，容得下十万行以上原始明细
 const { normalizeDiagnosisItems, normalizePlanSuggestions } = require("../extension/ai-core.js");
+const { analyzeLinks, snapshotVersion } = require("./analysis.js");
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -36,6 +36,7 @@ const FILES = {
   rows: path.join(DATA_DIR, "rows.json"),
   presets: path.join(DATA_DIR, "presets.json"),
   diagnosis: path.join(DATA_DIR, "diagnosis.json"),
+  analysis: path.join(DATA_DIR, "analysis-progress.json"),
   proposals: path.join(DATA_DIR, "proposals.json")
 };
 
@@ -61,8 +62,6 @@ function setCors(req, res) {
   const origin = req.headers.origin || "";
   if (/^(chrome-extension|extension|moz-extension):\/\//i.test(origin) || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
-  } else {
-    res.setHeader("Access-Control-Allow-Origin", "*");
   }
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Bridge-Token, Authorization");
@@ -118,12 +117,14 @@ function getHealthSummary() {
   return {
     ok: true,
     app: "adledger-bridge",
-    version: "1.0.0",
+    version: "1.1.0",
+    startedAt,
     host: HOST,
     port: PORT,
     authRequired: !!TOKEN,
     dataDir: DATA_DIR,
     lastSyncAt: snap ? snap.syncedAt || null : null,
+    scopeKey: snap?.scopeKey || "", analysisVersion: snap?.analysisVersion || "",
     tableName: snap && snap.meta ? snap.meta.name || "" : "",
     linkCount: snap && Array.isArray(snap.digests) ? snap.digests.length : 0,
     rowCount: snap ? Number(snap.rowCount) || 0 : 0,
@@ -136,6 +137,11 @@ function getHealthSummary() {
 }
 
 async function handleRequest(req, res) {
+  const origin = req.headers.origin;
+  if (!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(req.headers.host || "") ||
+      (origin && !/^(chrome-extension|moz-extension|extension):\/\/[\w-]+$/i.test(origin) && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin))) {
+    return sendJson(req, res, 403, { ok: false, msg: "看板接口仅接受本机调用" });
+  }
   if (req.method === "OPTIONS") {
     setCors(req, res);
     res.writeHead(204);
@@ -198,7 +204,7 @@ async function handleRequest(req, res) {
         records: Array.isArray(body.records) ? body.records : [],
         plans: Array.isArray(body.plans) ? body.plans : []
       };
-      writeJson(FILES.snapshot, snapshot);
+      snapshot.analysisVersion = snapshotVersion(snapshot);
 
       const profile = body.aiProfile || {};
       writeJson(FILES.presets, {
@@ -214,12 +220,21 @@ async function handleRequest(req, res) {
       if (rows !== null) {
         writeJson(FILES.rows, { syncedAt: now, count: rows.length, headers: snapshot.headers, rows });
       }
+      writeJson(FILES.snapshot, snapshot);
       return sendJson(req, res, 200, {
         ok: true,
         syncedAt: now,
+        scopeKey: snapshot.scopeKey, analysisVersion: snapshot.analysisVersion,
         linkCount: snapshot.digests.length,
         rowCount: snapshot.rowCount
       });
+    }
+
+    if (req.method === "POST" && pathname === "/api/analysis") {
+      const args = await readBody(req);
+      const result = analyzeLinks(args, readJson(FILES.snapshot, null), readJson(FILES.analysis, null),
+        run => writeJson(FILES.analysis, run), report => writeJson(FILES.diagnosis, report));
+      return sendJson(req, res, 200, result);
     }
 
     /* ---------- 2. Agent 读取体检快照 ---------- */

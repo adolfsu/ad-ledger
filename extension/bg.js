@@ -25,6 +25,8 @@ const K = {
 };
 const AI_CFG_KEY = "adledger_ai_cfg_v1";
 const BRIDGE_CFG_KEY = "adledger_bridge_cfg_v1";
+const BRIDGE_PENDING_KEY = "adledger_bridge_pending_v1";
+const BRIDGE_ALARM = "adledger-bridge-retry";
 const AI_DEF = {
   provider: "deepseek",
   baseUrl: "https://api.deepseek.com/v1",
@@ -1130,6 +1132,97 @@ async function bridgeFetch(cfg, path, opt) {
   }
 }
 
+/* 收到导入事件后即由后台保存表格正文和索引。标签页可在事务提交前关闭。 */
+let tableWrites = Promise.resolve();
+function keepBrowserTable(record) {
+  const write = tableWrites.then(async () => {
+    const meta = record && { v: record.v, name: record.name, at: record.at, rows: record.rows, cols: record.cols, size: record.size };
+    let fallback = false;
+    try {
+      const db = await new Promise((resolve, reject) => {
+        const req = indexedDB.open("adlog_store", 1);
+        req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains("kv")) req.result.createObjectStore("kv"); };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction("kv", "readwrite");
+          const store = tx.objectStore("kv");
+          if (record) store.put(record, "table_v1"); else store.delete("table_v1");
+          tx.oncomplete = resolve;
+          tx.onabort = tx.onerror = () => reject(tx.error);
+        });
+      } finally { db.close(); }
+    } catch (err) { fallback = !!record; }
+    await sset({ adlog_tmeta_v1: meta ? JSON.stringify(meta) : "", adlog_table_v1: fallback ? JSON.stringify(record) : "" });
+    return { ok: true, fallback };
+  });
+  tableWrites = write.catch(() => {});
+  return write;
+}
+
+/* 报表先落本机，再由后台串行投递。旧请求完成时只能清除自己的快照。 */
+let bridgeEdits = Promise.resolve();
+let bridgeDeliveries = Promise.resolve();
+function editBridgeQueue(fn) {
+  const next = bridgeEdits.then(fn);
+  bridgeEdits = next.catch(() => {});
+  return next;
+}
+async function clearBridgeQueue() {
+  await chrome.storage.local.remove(BRIDGE_PENDING_KEY);
+  await chrome.alarms.clear(BRIDGE_ALARM);
+}
+async function armBridgeRetry() {
+  if (!(await chrome.alarms.get(BRIDGE_ALARM))) await chrome.alarms.create(BRIDGE_ALARM, { periodInMinutes: 1 });
+}
+function deliverBridgeQueue() {
+  const next = bridgeDeliveries.then(async () => {
+    const entry = await editBridgeQueue(() => sget(BRIDGE_PENDING_KEY));
+    if (!entry) return { ok: true, skipped: true };
+    const cfg = await getBridgeCfg();
+    if (cfg.url !== entry.url || (!entry.manual && (!cfg.enabled || !cfg.autoPush))) return { ok: false, skipped: true };
+    let result;
+    try {
+      const health = await bridgeFetch(cfg, "/api/health", { timeoutMs: 3500 });
+      if (health.data?.app !== "adledger-bridge") throw new Error("当前端口没有运行投放看板接口");
+      const r = await bridgeFetch(cfg, "/api/sync", { method: "POST", body: JSON.stringify(entry.payload), timeoutMs: 20000 });
+      if (!r.data?.ok) throw new Error("本地接口尚未确认收到报表");
+      result = { ok: true, res: r.data };
+    } catch (err) {
+      if (!entry.manual) return { ok: false, pending: true, msg: "报表已暂存，连接恢复后会自动发送。" + err.message };
+      result = { ok: false, msg: err.message };
+    }
+    await editBridgeQueue(async () => {
+      if ((await sget(BRIDGE_PENDING_KEY))?.id === entry.id) await clearBridgeQueue();
+    });
+    return result;
+  });
+  bridgeDeliveries = next.catch(() => {});
+  return next;
+}
+async function queueBridgeSnapshot(payload, force) {
+  const accepted = await editBridgeQueue(async () => {
+    const cfg = await getBridgeCfg();
+    const manual = !cfg.enabled || !cfg.autoPush;
+    if (manual && !force) return false;
+    await tableWrites;
+    await sset({ [BRIDGE_PENDING_KEY]: { id: crypto.randomUUID(), url: cfg.url, payload, manual } });
+    await armBridgeRetry();
+    return true;
+  });
+  return accepted ? deliverBridgeQueue() : { ok: false, skipped: true, msg: "自动推送已关闭" };
+}
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === BRIDGE_ALARM) deliverBridgeQueue().catch(console.error);
+});
+async function resumeBridgeQueue() {
+  if (await sget(BRIDGE_PENDING_KEY)) { await armBridgeRetry(); await deliverBridgeQueue(); }
+}
+chrome.runtime.onStartup.addListener(() => resumeBridgeQueue().catch(console.error));
+chrome.runtime.onInstalled.addListener(() => resumeBridgeQueue().catch(console.error));
+
 /* ---------------- 消息接口 ---------------- */
 function reply(fn, sendResponse) {
   Promise.resolve()
@@ -1197,6 +1290,10 @@ async function jxClear() {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const type = (msg && msg.type) || "";
+
+  if (type === "table:cache" && sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL("app.html")) {
+    return reply(() => keepBrowserTable(msg.record), sendResponse);
+  }
 
   if (type === "jx:pending") {
     return reply(async () => {
@@ -1359,7 +1456,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         autoPush: c.autoPush != null ? !!c.autoPush : old.autoPush,
         pollSec: c.pollSec != null ? Math.max(5, Math.min(120, Number(c.pollSec) || 10)) : old.pollSec
       });
-      await sset({ [BRIDGE_CFG_KEY]: next });
+      await editBridgeQueue(async () => {
+        await sset({ [BRIDGE_CFG_KEY]: next });
+        if (!next.enabled || !next.autoPush || next.url !== old.url) await clearBridgeQueue();
+      });
       return { ok: true, cfg: next };
     }, sendResponse);
   }
@@ -1367,20 +1467,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return reply(async () => {
       const cfg = Object.assign(await getBridgeCfg(), msg.cfg || {});
       const r = await bridgeFetch(cfg, "/api/health", { timeoutMs: 3500 });
+      if (r.data?.app !== "adledger-bridge") throw new Error("这个地址没有运行投放看板接口");
+      if (!msg.cfg && cfg.enabled && cfg.autoPush) {
+        const sent = await deliverBridgeQueue();
+        if (sent.res) Object.assign(r.data, sent.res, { lastSyncAt: sent.res.syncedAt });
+      }
       return { ok: true, health: r.data };
     }, sendResponse);
   }
   if (type === "bridge:push") {
-    return reply(async () => {
-      const cfg = await getBridgeCfg();
-      if (!cfg.enabled && !msg.force) return { ok: false, skipped: true, msg: "本地接口未启用" };
-      const r = await bridgeFetch(cfg, "/api/sync", {
-        method: "POST",
-        body: JSON.stringify(msg.payload || {}),
-        timeoutMs: 20000
-      });
-      return { ok: true, res: r.data };
-    }, sendResponse);
+    return reply(() => queueBridgeSnapshot(msg.payload || {}, !!msg.force), sendResponse);
   }
   if (type === "bridge:pull") {
     return reply(async () => {

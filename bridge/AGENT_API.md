@@ -7,13 +7,15 @@
 
 ---
 
-## 一、30 秒上手（零技术门槛）
+## 一、在 Agent 中分析投放链接
 
-1. 双击项目根目录的 **`启动本地AI接口.bat`**（保持黑色小窗口开着即可，仅在 `127.0.0.1:3847` 本机运行，不连外网）。
-2. 打开 Edge 浏览器里的「投放利润看板」插件 → 切到 **`🤖 AI 诊断`** 页 → 点击右上角 **`🔌 本地接口`**，确认显示绿色「在线」（插件在导入数据、抓取数据、记一笔或改规则时会自动推送，也可以手动点一次「立即推送」）。
-3. 打开 **Codex** 或 **WorkBuddy**，直接把下面任意一段提示词复制发给它即可！
+1. **首次连接**　将连接包解压到准备长期保留的目录，在已安装 Node.js 18 或更高版本的 Windows 电脑上双击 `启用本机Agent.cmd`。本机服务会立即启动，并在当前用户登录时启动。已安装 Codex 时，安装程序会为它添加 `ledger_board` 工具。
+2. **选用其他 Agent**　打开安装程序给出的 `%LOCALAPPDATA%\AdLedgerAgent\mcp.json`。在 WorkBuddy 的自定义连接器、豆包工作的本地电脑自定义插件或 DeepSeek Harness 的 MCP 配置里选择本机 `stdio`，使用文件中的程序和参数。用新会话加载工具，按客户端提示授权「分析投放链接」。
+3. **日常使用**　在看板导入利润表，向 Agent 发送 **“分析投放链接”**。Agent 按你的方案和习惯逐批检查，交回全部链接后，回明细页点 **「查看报告」**。报告显示报表名称、统计区间、已覆盖与应覆盖的链接数。关闭看板后可在下次打开时查看。
 
-### 现成提示词模板（直接复制就能用）
+连接程序使用所在目录的 `bridge/data/` 保存已同步的报表。服务暂时离线时，浏览器保留最近一次待传报表，恢复后补传。浏览器完全退出期间，Agent 可使用最后一次已同步的报表，工具会给出其名称、统计区间和同步时间。若要取消登录启动，可在 `shell:startup` 中移除 `AdLedger Agent.lnk`。
+
+### 使用原有 HTTP 接口的指令
 
 - **模板 1：让本地 Agent 帮我全面分析并把卡片推回看板**
   > 请读取 `http://127.0.0.1:3847/api/snapshot`，按我的方案筛选优先链接，从各链接的 `review.evidenceKeys` 选择证据、核查方向及适用的已保存习惯。把 `scopeKey` 原样随分类结果发到 `POST http://127.0.0.1:3847/api/diagnosis`，并用五行以内说明先看哪些链接和原因。
@@ -30,6 +32,7 @@
 
 | 方法与路径 | 作用 | 主要参数 / 返回 |
 | :--- | :--- | :--- |
+| `POST /api/analysis` | 分批获取分析材料并交回报告 | 首次传 `{ "agent": "Codex" }`。后续传 `analysisId` 和本批 `items`，直至 `status` 为 `complete`。每批最多 10 个链接，中断后可凭同一句指令继续。用户明确要求重算时首次传 `restart: true`。 |
 | `GET /api/health` | 健康检查 | 返回同步时间、链接数、行数、待确认建议数 |
 | `GET /api/snapshot` | **读取每链接体检摘要 + 三本档案 + 记录与计划** | 可选查询参数：`?shop=店铺名&flag=big_loss_7d&localCategory=stop&minAd=50&limit=50` |
 | `GET /api/rows` | **查询原始逐日利润明细** | 可选查询参数：`?linkId=链接ID&shop=店铺&from=2026-12-01&to=2026-12-08&limit=500` |
@@ -109,7 +112,7 @@
 
 ## 四、进阶：作为 MCP Server 直接挂进 Codex / WorkBuddy
 
-除了 HTTP 接口，我们还附带了零依赖的 MCP 脚本 `bridge/mcp.js`。如果你的本地 Agent 支持 MCP（stdio 模式），把下面配置加进 Agent 的 MCP 配置即可直接获得 `get_board_snapshot`、`get_link_rows`、`get_presets_and_habits`、`push_diagnosis`、`push_rule_proposals`、`push_plan_suggestions` 六个原生工具：
+`bridge/mcp.js` 提供日常使用的 `analyze_ad_links` 工具和同名快捷指令。另有 `get_board_snapshot`、`get_link_rows`、`get_presets_and_habits`、`push_diagnosis`、`push_rule_proposals`、`push_plan_suggestions` 六个接口用于查明细与处理提议。手动配置时，把示例路径换成本机实际路径。
 
 ```json
 {

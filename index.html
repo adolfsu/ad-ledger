@@ -975,7 +975,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-10 · 默认打开明细，顶部轮播严重亏损链接">v3.9.1</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-10 · 本机 Agent 一句话分析，明细直接查看报告">v3.10.0</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
     <button type="button" class="vtab on" data-view="detail" role="tab" aria-selected="true">📋 明细</button>
@@ -1015,6 +1015,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
   </div>
   <button class="btn" id="btnCols">⚙ 显示列</button>
   <button class="btn" id="btnView">⚙ 视图设置</button>
+  <button type="button" class="btn hidden" id="agentReportBtn">查看报告</button>
   <button class="btn ghost" id="btnClearFilter">✕ 清空筛选</button>
   <div class="chips" id="filterChips"></div>
 </div>
@@ -1396,6 +1397,15 @@ function tableCacheLoad(){
   return idbGet(IDB_TABLE).then(rec => (rec && typeof rec.text === "string" && rec.text) ? rec : null)
     .catch(e => { console.warn("[table] IndexedDB 读取失败", e); return null; });
 }
+async function tableCacheWrite(full){
+  if(window.ST && window.chrome?.runtime?.id){
+    try{
+      const result=await chrome.runtime.sendMessage({type:"table:cache",record:full});
+      if(result?.ok) return result;
+    }catch(e){ /* 非扩展环境或数据超出单条消息限额时使用页面的 IndexedDB。 */ }
+  }
+  return full ? idbPut(IDB_TABLE,full) : idbDel(IDB_TABLE);
+}
 function tableCacheSet(text, name, meta){
   if(_noPersist) return;
   const body = String(text || "");
@@ -1411,9 +1421,9 @@ function tableCacheSet(text, name, meta){
   try{ localStorage.setItem(TABLE_META_KEY, JSON.stringify(rec)); }catch(e){}
   paintSrcChip();
   const full = Object.assign({}, rec, { text: body });
-  idbPut(IDB_TABLE, full).then(() => {
+  tableCacheWrite(full).then(result => {
     /* 正文已在 IDB，旧的 localStorage 全文可以释放了 */
-    try{ localStorage.setItem(TABLE_KEY, ""); }catch(e){}
+    if(!result?.fallback) try{ localStorage.setItem(TABLE_KEY, ""); }catch(e){}
     idbPersist();
   }).catch(err => {
     console.warn("[table] IndexedDB 写入失败，退回 localStorage", err);
@@ -1429,7 +1439,7 @@ function tableCacheSet(text, name, meta){
 function tableCacheClear(){
   /* 构建禁止 removeItem：写空串即视为「没有保存」 */
   try{ localStorage.setItem(TABLE_META_KEY, ""); localStorage.setItem(TABLE_KEY, ""); }catch(e){}
-  idbDel(IDB_TABLE).catch(() => {});
+  tableCacheWrite(null).catch(() => {});
   paintSrcChip();
 }
 function fmtSavedAt(t){

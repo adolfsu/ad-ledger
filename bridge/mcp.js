@@ -12,8 +12,10 @@
 const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
+const { setTimeout: delay } = require("node:timers/promises");
+const { INSTRUCTIONS } = require("./analysis.js");
 
-const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, "data"));
+const { dataDir: DATA_DIR, port, token, installedTarget } = require("./settings.js");
 const { normalizeDiagnosisItems, normalizePlanSuggestions } = require("../extension/ai-core.js");
 
 const FILES = {
@@ -42,6 +44,20 @@ function writeJson(file, obj) {
 }
 
 const TOOLS = [
+  {
+    name: "analyze_ad_links", title: "分析投放链接",
+    description: INSTRUCTIONS,
+    inputSchema: { type: "object", properties: {
+      agent: { type: "string", description: "本次使用的 Agent 名称" },
+      analysisId: { type: "string", description: "交回本批时原样填写" },
+      restart: { type: "boolean", description: "仅在用户明确要求重新分析时随首次调用传 true" },
+      items: { type: "array", maxItems: 10, items: { type: "object", required: ["linkId","category","evidenceKeys"], properties: {
+        linkId: { type:"string" }, category: { type:"string", enum:["stop","adjust","minor","watch","scale","ignore"] },
+        evidenceKeys: { type:"array", items:{type:"string"} }, urgency:{type:"integer",minimum:1,maximum:5},
+        focus:{type:"string",enum:["sales_ad","adjustment","stability","observe"]}, habitId:{type:"string"}
+      } } }
+    } }, annotations: { destructiveHint: false, openWorldHint: false }
+  },
   {
     name: "get_board_snapshot",
     description: "读取投放利润看板最新的每链接体检摘要、命中规则标签、当前预设分析方案、个人操盘习惯本、纠偏反馈日志、实战画像以及调整记录与计划。",
@@ -153,8 +169,44 @@ const TOOLS = [
   }
 ];
 
+async function analyzeCurrent(args) {
+  const base = `http://127.0.0.1:${port}`;
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["X-Bridge-Token"] = token;
+  const health = async () => {
+    const res = await fetch(base + "/api/health", { headers, signal: AbortSignal.timeout(3000) });
+    const h = await res.json();
+    if (!res.ok || h.app !== "adledger-bridge" || path.relative(DATA_DIR, String(h.dataDir || "")) !== "") throw Error("本机端口与看板工具使用的数据目录不匹配，请检查连接包配置。");
+    return h;
+  };
+  let h;
+  try { h = await health(); } catch (e) {
+    if (e.cause?.code !== "ECONNREFUSED") throw e;
+    if (!installedTarget || !require("./windows.js").wakeInstalledBridge()) throw Error("本机接口离线。请运行连接包的「启用本机Agent.cmd」或启动 bridge/server.js。");
+    for (let i = 0; i < 15 && !h; i++) { await delay(300); try { h = await health(); } catch (err) { if (err.cause?.code !== "ECONNREFUSED") throw err; } }
+    if (!h) throw Error("本机接口尚未启动，请运行「启用本机Agent.cmd」查看状态。");
+  }
+  // 浏览器后台每分钟补传。分次等待以适应客户端的单次工具超时。
+  const retryUntil = (h.startedAt || 0) + 75000;
+  const waitUntil = Math.min(Date.now() + 20000, retryUntil);
+  const awaitingUpload = () => !args.analysisId && Number(h.lastSyncAt || 0) < h.startedAt;
+  while (awaitingUpload() && Date.now() < waitUntil) {
+    await delay(1000);
+    h = await health();
+  }
+  if (awaitingUpload() && Date.now() < retryUntil) {
+    return { status: "waiting_for_sync", next: "本机服务刚启动，正在等待浏览器自动补传。请用相同参数再次调用 analyze_ad_links，继续本次任务。" };
+  }
+  const res = await fetch(base + "/api/analysis", { method: "POST", headers, body: JSON.stringify(args), signal: AbortSignal.timeout(15000) });
+  const result = await res.json();
+  if (!res.ok) throw Error(result.msg || `看板返回 HTTP ${res.status}`);
+  if (h.lastSyncAt && h.lastSyncAt < h.startedAt) result.syncNote = "本次使用上次已同步的报表，请向用户说明同步时间。";
+  return result;
+}
+
 function callTool(name, args) {
   args = args || {};
+  if (name === "analyze_ad_links") return analyzeCurrent(args);
   if (name === "get_board_snapshot") {
     const snap = readJson(FILES.snapshot, null);
     if (!snap) return { error: "尚未收到看板数据。请先运行「启动本地AI接口.bat」，并在 Edge 看板「🤖 AI 诊断 → 🔌 本地接口」点一次「立即推送」。" };
@@ -239,7 +291,7 @@ function send(obj) {
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on("line", (line) => {
+rl.on("line", async (line) => {
   const s = line.trim();
   if (!s) return;
   let req;
@@ -253,17 +305,21 @@ rl.on("line", (line) => {
       id,
       result: {
         protocolVersion: "2024-11-05",
-        capabilities: { tools: {} },
-        serverInfo: { name: "adledger-board-bridge", version: "1.0.0" }
+        capabilities: { tools: {}, prompts: {} }, instructions: INSTRUCTIONS,
+        serverInfo: { name: "adledger-board-bridge", version: "1.1.0" }
       }
     });
   }
   if (method === "tools/list") {
     return send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
   }
+  if (method === "prompts/list") return send({ jsonrpc:"2.0", id, result:{prompts:[{name:"analyze_ad_links",description:"分析投放链接并交回看板"}]} });
+  if (method === "prompts/get" && req.params?.name === "analyze_ad_links") return send({ jsonrpc:"2.0", id, result:{messages:[{role:"user",content:{type:"text",text:"分析投放链接，把报告放回看板。"}}]} });
   if (method === "tools/call") {
     const p = req.params || {};
-    const out = callTool(p.name, p.arguments || {});
+    let out;
+    try { out = await callTool(p.name, p.arguments || {}); }
+    catch (err) { out = { error: err.message }; }
     return send({
       jsonrpc: "2.0",
       id,

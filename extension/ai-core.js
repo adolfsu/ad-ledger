@@ -790,6 +790,7 @@
 
   /* ---------------- 构造给 AI 的精炼提示词 ---------------- */
   function compactDigestForPrompt(d, maskShop, shopAliasMap) {
+    const daily = d.dailySeries || [];
     var shopTxt = d.shop || "";
     if (maskShop && shopTxt) {
       if (!shopAliasMap[shopTxt]) shopAliasMap[shopTxt] = "店铺#" + (Object.keys(shopAliasMap).length + 1);
@@ -807,7 +808,7 @@
       breakEvenRoi: d.roi,
       consecLoss: d.consecLossDays,
       lossDays: d.lossDays,
-      p1d: d.dailySeries.at(-1).hasRow ? d.profit1d : null,
+      p1d: daily.at(-1)?.hasRow ? d.profit1d : null,
       p3d: d.covers3d ? d.profit3d : null,
       p7d: d.covers7d ? d.profit7d : null,
       max1dLoss: d.maxSingleDayLoss,
@@ -817,7 +818,7 @@
       flags: d.hitFlags,
       afterAdjustmentWorse: d.afterAdjustmentWorse,
       localPre: d.localCategory,
-      daily: d.dailySeries.slice(-7).map(function (x) { return x.hasRow ? x.d + ":额" + x.amt + "/费" + x.ad + "/利" + x.prof : x.d + ":无报表行"; })
+      daily: daily.slice(-7).map(function (x) { return x.hasRow ? x.d + ":额" + x.amt + "/费" + x.ad + "/利" + x.prof : x.d + ":无报表行"; })
     };
     if (d.recentRecs && d.recentRecs.length) {
       out.recs = d.recentRecs.map(function (r) {
@@ -1052,6 +1053,7 @@
     reviewLink,
     buildActionStats: buildActionStats,
     buildBatchPrompt: buildBatchPrompt,
+    compactDigestForPrompt,
     buildHabitOptimizePrompt: buildHabitOptimizePrompt,
     extractJson: extractJson,
     normalizeDiagnosisItems: normalizeDiagnosisItems,

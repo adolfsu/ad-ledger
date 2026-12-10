@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.9.1
+ *  版本：3.10.0
  */
 "use strict";
 
@@ -146,6 +146,15 @@ function tableCacheLoad(){
   return idbGet(IDB_TABLE).then(rec => (rec && typeof rec.text === "string" && rec.text) ? rec : null)
     .catch(e => { console.warn("[table] IndexedDB 读取失败", e); return null; });
 }
+async function tableCacheWrite(full){
+  if(window.ST && window.chrome?.runtime?.id){
+    try{
+      const result=await chrome.runtime.sendMessage({type:"table:cache",record:full});
+      if(result?.ok) return result;
+    }catch(e){ /* 非扩展环境或数据超出单条消息限额时使用页面的 IndexedDB。 */ }
+  }
+  return full ? idbPut(IDB_TABLE,full) : idbDel(IDB_TABLE);
+}
 function tableCacheSet(text, name, meta){
   if(_noPersist) return;
   const body = String(text || "");
@@ -161,9 +170,9 @@ function tableCacheSet(text, name, meta){
   try{ ST.set(TABLE_META_KEY, JSON.stringify(rec)); }catch(e){}
   paintSrcChip();
   const full = Object.assign({}, rec, { text: body });
-  idbPut(IDB_TABLE, full).then(() => {
+  tableCacheWrite(full).then(result => {
     /* 正文已在 IDB，旧的 localStorage 全文可以释放了 */
-    try{ ST.set(TABLE_KEY, ""); }catch(e){}
+    if(!result?.fallback) try{ ST.set(TABLE_KEY, ""); }catch(e){}
     idbPersist();
   }).catch(err => {
     console.warn("[table] IndexedDB 写入失败，退回 localStorage", err);
@@ -179,7 +188,7 @@ function tableCacheSet(text, name, meta){
 function tableCacheClear(){
   /* 构建禁止 removeItem：写空串即视为「没有保存」 */
   try{ ST.set(TABLE_META_KEY, ""); ST.set(TABLE_KEY, ""); }catch(e){}
-  idbDel(IDB_TABLE).catch(() => {});
+  tableCacheWrite(null).catch(() => {});
   paintSrcChip();
 }
 function fmtSavedAt(t){
