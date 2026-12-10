@@ -614,7 +614,7 @@
           : '<button type="button" class="btn primary" data-ai-act="runAi"' + (!hasRows ? " disabled" : "") + '>⚡ 开始 AI 分析</button>') +
         '<button type="button" class="btn" data-ai-act="copyPack" title="不填 Key 也能用：一键复制打包好的数据与规则给网页版 AI，并支持粘贴结果回填卡片">📋 复制分析包</button>' +
         '<button type="button" class="btn" data-ai-act="openProfile" title="查看与优化个人操盘习惯本、纠偏日志与实战画像">🧠 习惯档案' + (unresFb ? (' <span class="vcount">' + unresFb + "</span>") : "") + "</button>" +
-        '<button type="button" class="btn" data-ai-act="openBridge" title="与本机 Codex / WorkBuddy 双向读写数据与分析结果"><span class="ai-dot' + (state.bridgeOnline ? " on" : "") + '"></span>本地接口</button>' +
+        '<button type="button" class="btn" data-ai-act="openBridge" title="连接本机 Agent 并接收分析报告"><span class="ai-dot' + (state.bridgeOnline ? " on" : "") + '"></span>本地接口</button>' +
         '<button type="button" class="btn" data-ai-act="openAiCfg">⚙ AI 设置</button>' +
       "</div>" +
       (bannersHtml ? ('<div class="ai-banners">' + bannersHtml + "</div>") : "") +
@@ -1528,7 +1528,7 @@
     var r = await send("bridge:getCfg");
     if (r && r.ok) state.bridgeCfg = r.cfg;
     var c = state.bridgeCfg || { enabled: true, url: "http://127.0.0.1:3847", token: "", autoPush: true, pollSec: 10 };
-    var m = ensureModal("aiBridgeModal", "🔌 本地 Agent 接口（Codex / WorkBuddy 双向联动）", 700);
+    var m = ensureModal("aiBridgeModal", "🔌 本机 Agent 连接", 700);
     var body = m.querySelector(".mbody");
     var foot = m.querySelector(".mfoot");
 
@@ -1557,7 +1557,7 @@
           '<button type="button" class="btn" id="brPullNow">📥 拉取 Agent 回推结果</button>' +
         "</div>" +
       "</div>" +
-      '<div class="aim-sec"><h4>在本机 Agent 里发送“分析投放链接”</h4><div>首次添加连接包中的看板工具，报告完成后回明细点「查看报告」。使用 HTTP 接口时可复制下面的指令。</div>' +
+      '<div class="aim-sec"><h4>在本机 Agent 里发送“分析投放链接”</h4><div>首次运行连接包中的「启用本机Agent.cmd」。WorkBuddy 在自定义连接器中信任并启用 ledger_board。豆包工作按「豆包工作连接.txt」添加连接器，在新工作任务中选「本地电脑」。报告完成后回明细点「查看报告」。</div>' +
         '<textarea class="aim-code" id="brPrompt" style="min-height:84px" readonly>' + esc(agentPrompt) + "</textarea>" +
         '<div style="display:flex;gap:8px;align-items:center"><button type="button" class="btn" id="brCopyPrompt">复制给本地 Agent</button>' +
           '<span style="font-size:var(--fs-xs);color:var(--text3)">详细接口与 MCP 挂接配置见项目内 <code>bridge/AGENT_API.md</code></span></div>' +
@@ -1615,7 +1615,7 @@
 
     $("brCopyPrompt").onclick = function () {
       navigator.clipboard.writeText($("brPrompt").value).then(function () {
-        toast("已复制指令，直接发给 Codex / WorkBuddy 即可", "ok");
+        toast("已复制指令，可发给已连接的 Agent", "ok");
       }).catch(function () {
         $("brPrompt").select();
         document.execCommand("copy");

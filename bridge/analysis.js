@@ -48,7 +48,7 @@ function analyzeLinks(args, snapshot, saved, persist, publish) {
     persist(run);
     publish({ id: run.id, at: run.finishedAt, atIso: new Date(run.finishedAt).toISOString(), source: "external_agent", agent: run.agent,
       presetId: snapshot.activePreset?.id || "", scopeKey: snapshot.scopeKey, analysisVersion: version, items: run.items });
-    return { ...info, status: "complete", message: "报告已交回看板，可在明细页点「查看报告」。" };
+    return { ...info, status: "complete", reportAgent: run.agent, message: "报告已交回看板，可在明细页点「查看报告」。" };
   }
   if (saved !== run || args.items) persist(run);
   return { ...info, status: "analyzing", preset: snapshot.activePreset, habits, feedback: (snapshot.aiProfile?.feedback || []).slice(0,12),

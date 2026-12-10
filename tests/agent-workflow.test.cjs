@@ -24,7 +24,8 @@ test("分批中断后续跑，重试不重复计数，收齐后发布对应报�
   const done=t.call({analysisId:half.analysisId,items:half.links.map(diagnosis)});
   assert.equal(done.status,"complete");assert.equal(done.covered,12);
   assert.equal(t.report().scopeKey,"scope-A");assert.equal(t.report().agent,"测试 Agent");
-  assert.equal(t.call({}).analysisId,done.analysisId);
+  const reused=t.call({agent:"豆包工作"});
+  assert.equal(reused.analysisId,done.analysisId);assert.equal(reused.reportAgent,"测试 Agent");
   assert.notEqual(t.call({restart:true}).analysisId,done.analysisId);
 });
 

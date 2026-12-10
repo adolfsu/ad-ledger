@@ -77,6 +77,7 @@ async function setup() {
   const mcpFile=path.join(configDir,"mcp.json");
   fs.writeFileSync(mcpFile,JSON.stringify({mcpServers:{ledger_board:{command:nodePath,args:[mcp]}}},null,2)+"\n");
   console.log(`本机接口在线，Windows 登录后自动启动。\n其他 Agent 的本地 MCP 配置位于 ${mcpFile}`);
+  for (const message of require("./clients.js").setupClients(configDir)) console.log(message);
   console.log(setupCodex(mcp));
   console.log("在 Agent 中发送“分析投放链接”，完成后打开看板明细，点「查看报告」。");
 }

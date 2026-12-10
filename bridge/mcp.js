@@ -14,6 +14,7 @@ const path = require("path");
 const readline = require("readline");
 const { setTimeout: delay } = require("node:timers/promises");
 const { INSTRUCTIONS } = require("./analysis.js");
+const { CLIENTS } = require("./clients.js");
 
 const { dataDir: DATA_DIR, port, token, installedTarget } = require("./settings.js");
 const { normalizeDiagnosisItems, normalizePlanSuggestions } = require("../extension/ai-core.js");
@@ -170,6 +171,11 @@ const TOOLS = [
 ];
 
 async function analyzeCurrent(args) {
+  // 部分桌面客户端会给可选参数补空值。首次取数没有任务 ID 和诊断条目。
+  if (!args.analysisId && (args.items === null || (Array.isArray(args.items) && args.items.length === 0))) {
+    const { items, analysisId, ...initial } = args;
+    args = initial;
+  }
   const base = `http://127.0.0.1:${port}`;
   const headers = { "Content-Type": "application/json" };
   if (token) headers["X-Bridge-Token"] = token;
@@ -290,8 +296,7 @@ function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on("line", async (line) => {
+async function handleLine(line, client) {
   const s = line.trim();
   if (!s) return;
   let req;
@@ -306,19 +311,31 @@ rl.on("line", async (line) => {
       result: {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {}, prompts: {} }, instructions: INSTRUCTIONS,
-        serverInfo: { name: "adledger-board-bridge", version: "1.1.0" }
+        serverInfo: { name: "adledger-board-bridge", version: "1.2.0" }
       }
     });
   }
   if (method === "tools/list") {
-    return send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+    return send({ jsonrpc: "2.0", id, result: { tools: client ? TOOLS.filter(t => t.name === "analyze_ad_links") : TOOLS } });
   }
   if (method === "prompts/list") return send({ jsonrpc:"2.0", id, result:{prompts:[{name:"analyze_ad_links",description:"分析投放链接并交回看板"}]} });
   if (method === "prompts/get" && req.params?.name === "analyze_ad_links") return send({ jsonrpc:"2.0", id, result:{messages:[{role:"user",content:{type:"text",text:"分析投放链接，把报告放回看板。"}}]} });
   if (method === "tools/call") {
     const p = req.params || {};
     let out;
-    try { out = await callTool(p.name, p.arguments || {}); }
+    try {
+      if (client && p.name !== "analyze_ad_links") throw Error("此连接提供「分析投放链接」工具");
+      const args = client ? { ...p.arguments, agent: CLIENTS[client] } : p.arguments;
+      out = await callTool(p.name, args || {});
+      if (client && out.status === "complete") {
+        // 已在运行的 v3.10 服务只返回任务 ID，可从对应的报告补上来源。
+        if (!out.reportAgent) {
+          const report = readJson(FILES.diagnosis, null);
+          if (report?.id === out.analysisId) out.reportAgent = report.agent;
+        }
+        if (out.reportAgent && out.reportAgent !== CLIENTS[client]) out.message += ` 这份报告由 ${out.reportAgent} 发起，用户要求重新分析时可传 restart: true。`;
+      }
+    }
     catch (err) { out = { error: err.message }; }
     return send({
       jsonrpc: "2.0",
@@ -332,4 +349,13 @@ rl.on("line", async (line) => {
   if (id !== undefined) {
     send({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found: " + method } });
   }
-});
+}
+
+function serve(client) {
+  if (client && !Object.hasOwn(CLIENTS, client)) throw Error("未知的看板工作模式");
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on("line", line => handleLine(line, client));
+}
+
+if (require.main === module) serve(process.argv.find(arg => arg.startsWith("--client="))?.slice(9));
+module.exports = { serve };
