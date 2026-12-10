@@ -16,7 +16,7 @@
 ### 现成提示词模板（直接复制就能用）
 
 - **模板 1：让本地 Agent 帮我全面分析并把卡片推回看板**
-  > 请读取本地接口 `http://127.0.0.1:3847/api/snapshot`（包含我最新的商品体检摘要、当前分析预设、个人操盘习惯本和历史调整记录），严格按照预设里的分类标准和我的个人习惯，对所有链接完成分类诊断并给出具体调整建议。分析完成后，通过 `POST http://127.0.0.1:3847/api/diagnosis` 把结果推回我的投放利润看板（`agent` 填你的名字），并在对话里给我一份 5 行以内的重点汇报。
+  > 请读取 `http://127.0.0.1:3847/api/snapshot`，按我的方案筛选优先链接，从各链接的 `review.evidenceKeys` 选择证据、核查方向及适用的已保存习惯。把 `scopeKey` 原样随分类结果发到 `POST http://127.0.0.1:3847/api/diagnosis`，并用五行以内说明先看哪些链接和原因。
 
 - **模板 2：让本地 Agent 复盘我的操作习惯并帮我优化判断规则**
   > 请读取 `http://127.0.0.1:3847/api/presets` 和 `http://127.0.0.1:3847/api/snapshot`，重点查看我的 `feedback`（人工纠偏日志 & 采纳修改记录）以及 `actionStats`（历史调整有效率统计）。帮我复盘：现有阈值（3天连亏 / 30·100·200 大额亏损 / >30% 稳定成交）和习惯便签有哪些可以优化的地方？先和我讨论确认，确定后把修改建议通过 `POST http://127.0.0.1:3847/api/proposals` 推回看板让我一键应用。
@@ -57,40 +57,37 @@
 {
   "agent": "Codex",
   "presetId": "default_full",
-  "summary": "本次共扫 42 个在投链接：紧急止损 3 个、需继续调整 7 个、盈利良好可拉升 5 个。",
+  "scopeKey": "原样复制本次 snapshot.scopeKey",
   "items": [
     {
       "linkId": "1234567890",
       "category": "stop",
       "urgency": 5,
-      "reason": "近7天累亏¥268（超过¥200大额线），已连续亏损4天，且3天前拉高投产后亏损仍未收窄。",
-      "action": "建议立刻关停当前高耗计划，仅保留低限额防断流或直接止损。",
-      "risk": "关停前确认是否有自然搜索承接",
-      "suggestedPlan": {
-        "plan": "稳定成本推广",
-        "item": "计划状态",
-        "before": "投放中",
-        "after": "暂停止损",
-        "reason": "连亏4天累亏¥268且前次调投产无效",
-        "next": "关停观察3天，视自然转化再决定是否重启"
-      }
+      "evidenceKeys": ["big_loss_7d", "after_adjustment"],
+      "focus": "adjustment",
+      "habitId": "h_init_loss"
     }
   ]
 }
 ```
 
-### 2. `POST /api/proposals`（推回规则/习惯优化建议 或 调整计划提议）
+`scopeKey` 对应这次导入的报表、方案和筛选范围。插件自动加载匹配的诊断。`digests[].review` 给出已有待办、观察、复查恶化等状态和当前可引用的证据。`focus` 可取 `sales_ad`（查成交与推广费）、`adjustment`（查调整后走势）、`stability`（查成交稳定性）、`observe`（继续观察）。`habitId` 填实际用到的已保存习惯 ID，或留空。
+
+`digests[].roi` 是 `scope.fromDate` 至 `scope.toDate` 的平衡投产，仅作盈亏参考。平台日限额、实际投产和出价目标需要在投放后台核对。金额、阈值、走势说明由插件从当前报表和方案生成。
+
+### 2. `POST /api/proposals`（规则与习惯建议、链接核查待办）
 
 ```json
 {
   "agent": "WorkBuddy",
+  "scopeKey": "原样复制本次 snapshot.scopeKey",
   "title": "根据近 10 次纠偏优化大额亏损与习惯规则",
   "note": "你在 3 次纠偏中都提到刚换主图 3 天内暂不关停，建议沉淀为固定习惯。",
   "ruleUpdates": {
     "presetId": "default_full",
     "thresholdsPatch": {
       "bigLoss1d": 35,
-      "minStableDays": 5
+      "minStableRatio": 0.75
     },
     "customPromptAppend": "新品或刚换主图3天内的链接，除非7日累亏超200否则优先观察。",
     "addHabits": [
@@ -100,20 +97,13 @@
   },
   "planSuggestions": [
     {
-      "linkId": "1234567890",
-      "platform": "PDD",
-      "shop": "主力旗舰店",
-      "title": "示例商品标题",
-      "plan": "稳定成本推广",
-      "item": "投产目标",
-      "before": "2.0",
-      "after": "2.2",
-      "reason": "近3日累亏¥112，先小幅抬高投产控亏",
-      "next": "观察3天利润率是否回正"
+      "linkId": "1234567890"
     }
   ]
 }
 ```
+
+每条核查待办只需 `linkId`。审核时由插件补齐当前报表的事实、方案和参考值，按链接去重。规则、阈值和习惯仍需使用者勾选同意，实际调整在操作后单独入账。
 
 ---
 

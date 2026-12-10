@@ -977,9 +977,10 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-09 v3.8.0：新增「🤖 AI 诊断」与「本地 Agent 接口」（Edge/Chrome 插件版）：内置本地体检引擎（3天连亏 / 30·100·200 大额亏损 / 利润率超30%且稳定成交防虚假高利）+ 三本档案（硬标准预设、个人操盘习惯本、实战画像）+ 通用 OpenAI 兼容 API 直连与6桶诊断卡片（联动抽屉、一键转调整计划、判得不对纠偏学习）+ 127.0.0.1 本地 HTTP/MCP 接口供 Codex/WorkBuddy 读写与回推；预设与习惯纳入坚果云云同步（syncFormat v2）">v3.8.0</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-10 · 扩展新增今日待处理、严重亏损滚动提醒、报表依据与观察复查">v3.9.0</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
+    <button type="button" class="vtab hidden" id="tabToday" data-view="today" role="tab" aria-selected="false">今日待处理</button>
     <button type="button" class="vtab on" data-view="detail" role="tab" aria-selected="true">📋 明细</button>
     <button type="button" class="vtab" data-view="sum" role="tab" aria-selected="false">📊 汇总</button>
     <button type="button" class="vtab" data-view="ledger" role="tab" aria-selected="false">🗂 付费调整记录<span id="ledgerCnt" class="vcount">0</span></button>
@@ -997,6 +998,11 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
   </div>
 </div>
 
+<div id="lossTicker" class="hidden" role="region" aria-label="严重亏损提醒">
+  <button type="button" id="lossCount" title="查看当前分析范围内全部严重亏损链接"></button>
+  <button type="button" id="lossStory" title="查看该链接的趋势与调整记录"></button>
+  <button type="button" id="lossPause" aria-pressed="false">暂停轮播</button>
+</div>
 <div class="stats" id="statsBar"></div>
 
 <!-- 明细页工具条：搜索 / 排序 / 显示列 / 清空筛选（只在明细页出现） -->

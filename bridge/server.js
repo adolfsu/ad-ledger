@@ -27,7 +27,7 @@ const PORT = Number(process.env.PORT) || 3847;
 const TOKEN = String(process.env.BRIDGE_TOKEN || "").trim();
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, "data"));
 const MAX_BODY_BYTES = 64 * 1024 * 1024; // 64 MB，容得下十万行以上原始明细
-const VALID_CATS = new Set(["stop", "adjust", "minor", "watch", "scale", "ignore"]);
+const { normalizeDiagnosisItems, normalizePlanSuggestions } = require("../extension/ai-core.js");
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -110,35 +110,6 @@ function readBody(req) {
   });
 }
 
-function normDiagnosisItem(it) {
-  if (!it || typeof it !== "object") return null;
-  const linkId = String(it.linkId || it.id || "").trim();
-  if (!linkId) return null;
-  const cat = VALID_CATS.has(String(it.category || "").toLowerCase())
-    ? String(it.category).toLowerCase()
-    : "watch";
-  const urg = Math.max(1, Math.min(5, Number(it.urgency) || (cat === "stop" ? 5 : cat === "adjust" ? 4 : cat === "scale" ? 3 : 2)));
-  const out = {
-    linkId,
-    category: cat,
-    urgency: urg,
-    reason: String(it.reason || "").trim(),
-    action: String(it.action || "").trim(),
-    risk: String(it.risk || "").trim()
-  };
-  if (it.suggestedPlan && typeof it.suggestedPlan === "object") {
-    out.suggestedPlan = {
-      plan: String(it.suggestedPlan.plan || "").trim(),
-      item: String(it.suggestedPlan.item || "").trim(),
-      before: String(it.suggestedPlan.before || "").trim(),
-      after: String(it.suggestedPlan.after || "").trim(),
-      reason: String(it.suggestedPlan.reason || out.reason || "").trim(),
-      next: String(it.suggestedPlan.next || out.action || "").trim()
-    };
-  }
-  return out;
-}
-
 function getHealthSummary() {
   const snap = readJson(FILES.snapshot, null);
   const diag = readJson(FILES.diagnosis, null);
@@ -217,6 +188,7 @@ async function handleRequest(req, res) {
         boardVersion: body.boardVersion || "",
         meta: body.meta || null,
         scope: body.scope || {},
+        scopeKey: String(body.scopeKey || ""),
         rowCount: rows ? rows.length : (Number(body.rowCount) || 0),
         headers: Array.isArray(body.headers) ? body.headers : [],
         digests: Array.isArray(body.digests) ? body.digests : [],
@@ -328,7 +300,7 @@ async function handleRequest(req, res) {
       if (!Array.isArray(body.items) || !body.items.length) {
         return sendJson(req, res, 400, { ok: false, msg: "请传入非空的 items 数组（每项至少包含 linkId 和 category）" });
       }
-      const items = body.items.map(normDiagnosisItem).filter(Boolean);
+      const { items } = normalizeDiagnosisItems(body);
       if (!items.length) {
         return sendJson(req, res, 400, { ok: false, msg: "items 中没有有效的诊断条目（需含 linkId）" });
       }
@@ -340,6 +312,7 @@ async function handleRequest(req, res) {
         source: "external_agent",
         agent: String(body.agent || "本地 Agent").trim(),
         presetId: String(body.presetId || "").trim(),
+        scopeKey: String(body.scopeKey || ""),
         summary: String(body.summary || "").trim(),
         items
       };
@@ -365,7 +338,8 @@ async function handleRequest(req, res) {
     if (req.method === "POST" && pathname === "/api/proposals") {
       const body = await readBody(req);
       const hasRules = !!(body.ruleUpdates && typeof body.ruleUpdates === "object");
-      const hasPlans = Array.isArray(body.planSuggestions) && body.planSuggestions.length > 0;
+      const planSuggestions = normalizePlanSuggestions(body.planSuggestions);
+      const hasPlans = planSuggestions.length > 0;
       if (!hasRules && !hasPlans) {
         return sendJson(req, res, 400, {
           ok: false,
@@ -382,7 +356,8 @@ async function handleRequest(req, res) {
         title: String(body.title || "来自本地 Agent 的优化建议").trim(),
         note: String(body.note || "").trim(),
         ruleUpdates: hasRules ? body.ruleUpdates : null,
-        planSuggestions: hasPlans ? body.planSuggestions : []
+        scopeKey: String(body.scopeKey || ""),
+        planSuggestions
       };
       const old = readJson(FILES.proposals, []);
       const next = [prop].concat(Array.isArray(old) ? old : []).slice(0, 30);

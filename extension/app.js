@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.8.0
+ *  版本：3.9.0
  */
 "use strict";
 
@@ -730,8 +730,9 @@ function impOpenTable(fileName, rows, sheetName, auto){
   let map = (saved && saved.map) ? Object.assign({}, saved.map) : impGuessMap(t.head);
   Object.keys(map).forEach(k => { const i = map[k]; if (!(i >= 0 && i < t.head.length)) delete map[k]; });
   impState = { fileName: fileName || "表格", sheetName: sheetName || "", rows, hIdx, head: t.head, body: t.body, map, remembered: !!(saved && saved.map) };
-  /* 一键抓取：这套表头已经对过一次，就直接按记忆的列对应导入，不再弹窗 */
-  if (auto && impState.remembered){ impCommit(); return; }
+  const reviewFields = ["日期", "店铺款式编码", "商品销售数据-商品销售金额(扣退)", "利润-其中：推广费", "利润-经营利润"];
+  const useSaved = viewMode === "today" ? reviewFields.every(field => map[field] >= 0) : auto;
+  if (useSaved && impState.remembered){ impCommit(); return; }
   impRender();
   $("impModal").classList.add("show");
 }
@@ -794,7 +795,7 @@ async function impHandleBuffer(name, buf, opts){
     progress.update({ text: "正在整理数据…", total: null });
     await impYield();
     if (IMP_TARGETS.every(f => head.includes(f))){ loadCSVText(text, nm || "CSV"); return; }
-    impOpenTable(nm, raw, "");
+    impOpenTable(nm, raw, "", !!(opts && opts.auto));
   } finally {
     progress.end();
   }
@@ -1978,7 +1979,7 @@ const SHOP_SUM_COLS=[
 
 /* 平衡投产：扣推广利润率=(推广费+净利润)/成交额（5位小数），平衡投产=1/率（2位小数）；利润率≤0 时无意义 */
 function calcRoi(amount,ad,profit){
-  const rate=amount?Math.round((ad+profit)/amount*1e5)/1e5:NaN;
+  const rate=amount>0?Math.round((ad+profit)/amount*1e5)/1e5:NaN;
   return (isNaN(rate)||rate<=0)?NaN:Math.round(1/rate*100)/100;
 }
 
@@ -4044,6 +4045,8 @@ function paintLgBulkBar(visibleGroups){
 let editingId=null;
 let formMode="rec";        // rec=记一笔；plan=调整计划（复用同一张表单，只是不填时间）
 let planEditingId=null;
+let reviewPlanId=null;
+let reviewForm=false, newPlanExtra=null;
 let rmTipTimer=null;
 function hint(msg,warn){
   const n=el("rmHint"); n.textContent=msg||""; n.className="mhint"+(warn?" warn":"");
@@ -4052,7 +4055,7 @@ function hint(msg,warn){
 function nowLocal(){ const d=new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; }
 function fillPlans(selected){
   const p=el("rmPlatform").value;
-  el("rmPlan").innerHTML=(PLANS[p]||["其他"]).map(x=>`<option${x===selected?" selected":""}>${x}</option>`).join("");
+  el("rmPlan").innerHTML=(reviewForm?'<option value="">请选择（可选）</option>':"")+(PLANS[p]||["其他"]).map(x=>`<option${x===selected?" selected":""}>${x}</option>`).join("");
 }
 function fillShopList(){
   const set=new Set();
@@ -4131,9 +4134,12 @@ function rmFocusIdentity(id){
 function openForm(pre,mode){
   pre=pre||{};
   formMode=mode==="plan"?"plan":"rec";
+  reviewPlanId=null;
   rmReturnFocus=document.activeElement;
   editingId=formMode==="rec"?(pre.id||null):null;
   planEditingId=formMode==="plan"?(pre.id||null):null;
+  reviewForm=pre.reviewTask===true;
+  newPlanExtra=formMode==="plan"&&!planEditingId&&reviewForm?{src:"ai",reviewTask:true,reviewBaseline:pre.reviewBaseline}:null;
   rmQuickUI={};
   clearTimeout(rmIdentityTimer);
   delete el("rmPlatform").dataset.touched;
@@ -4146,11 +4152,12 @@ function openForm(pre,mode){
   el("rmTimeFld").style.display=formMode==="plan"?"none":"";
   el("rmPlanFld").classList.toggle("full",formMode==="plan");
   const linkId=String(pre.linkId||"").trim();
+  el("rmLinkId").readOnly=reviewForm&&!!linkId;
   rmMatchedLinkId=linkId;
   const auto=(linkId&&(!pre.shop||!pre.platform||!pre.title))?autoFillFromLink(linkId):{};
   const sp=splitShop(pre.shop||auto.shop||"");
-  const platform=pre.platform||auto.platform||sp.platform||"PDD";
-  el("rmPlatform").innerHTML=[...new Set(Object.keys(PLANS).concat(platform))].map(p=>`<option value="${H(p)}">${H(p)}</option>`).join("");
+  const platform=pre.platform||auto.platform||sp.platform||(reviewForm?"":"PDD");
+  el("rmPlatform").innerHTML=[...new Set(Object.keys(PLANS).concat(platform))].map(p=>`<option value="${H(p)}">${H(p||"请选择平台")}</option>`).join("");
   el("rmPlatform").value=platform;
   fillPlans(pre.plan);
   if(pre.plan&&![...el("rmPlan").options].some(o=>o.value===pre.plan)) el("rmPlan").add(new Option(pre.plan,pre.plan));
@@ -4177,7 +4184,7 @@ function openForm(pre,mode){
   requestAnimationFrame(()=>{ if(el("recModal").classList.contains("show")) el(linkId?"rmItem":"rmLinkId").focus({preventScroll:true}); });
 }
 function closeForm(){
-  el("recModal").classList.remove("show"); editingId=null; planEditingId=null; formMode="rec";
+  el("recModal").classList.remove("show"); editingId=null; planEditingId=null; reviewPlanId=null; reviewForm=false; newPlanExtra=null; formMode="rec";
   el("rmTimeFld").style.display="";
   el("rmSave").textContent="保存记录";
   el("rmToList").style.display="";
@@ -4321,7 +4328,7 @@ el("rmSave").addEventListener("click",()=>{
   const data=readFormData();
   /* ---- 调整计划：只存待办，不占调整记录、不落时间 ---- */
   if(formMode==="plan"){
-    if(!data.platform){ rmFocusIdentity("rmPlatform"); return hint("请选择平台",true); }
+    if(!data.platform&&!reviewForm){ rmFocusIdentity("rmPlatform"); return hint("请选择平台",true); }
     if(!data.linkId){ rmFocusIdentity("rmLinkId"); return hint("请填写链接 ID——它是记录的唯一主体",true); }
     const wasEdit=!!planEditingId;
     if(wasEdit){
@@ -4329,8 +4336,10 @@ el("rmSave").addEventListener("click",()=>{
       const i=planList.findIndex(p=>String(p.id)===String(planEditingId));
       if(i>-1) planList[i]=Object.assign({},planList[i],plan,{updatedAt:new Date().toISOString()});
       saveShopFromRec(data); savePlans(); paintPlanCnt();
+      window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:"plan"}}));
     }else{
-      planAdd(data);
+      if(newPlanExtra&&planList.some(p=>norm(p.linkId)===norm(data.linkId))) return hint("该链接已有待办，可在调整计划中查看",true);
+      planAdd(data,newPlanExtra);
     }
     closeForm(); renderPlanList();
     toast(wasEdit?"计划已更新":"计划已保存","ok");
@@ -4340,6 +4349,12 @@ el("rmSave").addEventListener("click",()=>{
   if(!data.time) return hint("请填写调整时间",true);
   if(!data.platform){ rmFocusIdentity("rmPlatform"); return hint("请选择平台",true); }
   if(!data.linkId){ rmFocusIdentity("rmLinkId"); return hint("请填写链接 ID——它是记录的唯一主体",true); }
+  if(reviewPlanId){
+    if(!data.item){ el("rmItem").focus(); return hint("请写下实际做过的调整",true); }
+    const id=reviewPlanId, source=planList.find(p=>String(p.id)===String(id));
+    if(!source || norm(source.linkId)!==norm(data.linkId)) return hint("请核对来源待办的链接 ID",true);
+    closeForm(); planConfirm(id,data); return;
+  }
   if(editingId){
     const i=recList.findIndex(r=>String(r.id)===String(editingId));
     if(i>-1) recList[i]=Object.assign({},recList[i],data,{updatedAt:new Date().toISOString()});
@@ -4351,7 +4366,7 @@ el("rmSave").addEventListener("click",()=>{
   refreshAll();
 });
 el("rmToList").addEventListener("click",()=>{
-  if(formMode!=="rec"||editingId) return;
+  if(formMode!=="rec"||editingId||reviewPlanId) return;
   const data=readFormData();
   if(!data.platform){ rmFocusIdentity("rmPlatform"); return hint("请选择平台",true); }
   if(!data.linkId){ rmFocusIdentity("rmLinkId"); return hint("请填写链接 ID——它是记录的唯一主体",true); }
@@ -4374,8 +4389,8 @@ function paintPlanCnt(){
   if(badge){ badge.textContent=n; badge.style.display=n?"":"none"; }
   const h=el("planHint");
   if(h) h.textContent=n
-    ?`共 ${n} 个待执行计划 · 点「已调整」会按确认时间记入调整记录`
-    :"计划只是待办，不占调整记录；点「已调整」才按确认时间入账";
+    ?`共 ${n} 个待办 · 实际操作后再记入调整记录`
+    :"先保存待办，完成实际操作后再入账";
 }
 function planBuiltAt(p){
   const t=Date.parse(p.createdAt||"")||0;
@@ -4383,6 +4398,7 @@ function planBuiltAt(p){
   const d=new Date(t);
   return `${d.getMonth()+1}/${d.getDate()} 建立`;
 }
+function needsActualAdjustment(p){ return p.reviewTask===true||p.src==="ai"; }
 function renderPlanList(){
   const box=el("planList");
   if(!box) return;
@@ -4396,13 +4412,13 @@ function renderPlanList(){
     const id=H(String(p.id||""));
     const title=p.title||("链接 "+String(p.linkId||""));
     const meta=[p.platform,p.shop].filter(Boolean).map(H).join(" · ");
-    const chg=(p.item||p.before||p.after)
+    const chg=p.reviewTask&&!p.before&&!p.after?`<div class="plchg">${H(p.item||"核查链接表现")}</div>`:(p.item||p.before||p.after)
       ?`<div class="plchg">${p.plan?`<span class="pltype">${H(p.plan)}</span>`:""}<span>${H(p.item||"调整")}</span><b>${H(p.before||"—")}</b><span class="arw">→</span><b>${H(p.after||"—")}</b></div>`
       :"";
-    const reason=p.reason?`<div class="plnote"><em>为什么改</em>${H(p.reason)}</div>`:"";
+    const reason=p.reason?`<div class="plnote"><em>${p.reviewTask?"核查依据":"为什么改"}</em>${H(p.reason)}</div>`:"";
     const next=p.next?`<div class="plnote"><em>后续计划</em>${H(p.next)}</div>`:"";
     const built=planBuiltAt(p);
-    const fromRec=p.src==="rec"?`<span class="plfrom" title="在「记一笔」里点「加入清单」存进来的">来自记一笔</span>`:(p.src==="ai"?`<span class="plfrom" title="由 AI 诊断或本地 Agent 提议并经确认写入">来自 AI 建议</span>`:"");
+    const fromRec=p.reviewTask?`<span class="plfrom">链接核查待办</span>`:p.src==="rec"?`<span class="plfrom" title="在「记一笔」里点「加入清单」存进来的">来自记一笔</span>`:(p.src==="ai"?`<span class="plfrom" title="由 AI 诊断或本地 Agent 提议并经确认写入">来自 AI 建议</span>`:"");
     const pid=String(p.linkId||"");
     const idCopy=pid?`<span class="cpy" data-cpy="${H(pid)}" title="点击复制链接ID">⧉</span>`:"";
     return `<div class="plcard" data-plan-id="${id}">
@@ -4412,7 +4428,7 @@ function renderPlanList(){
         ${chg}${reason}${next}
       </div>
       <div class="placts">
-        <button type="button" class="btn primary" data-plan-act="confirm" data-plan-id="${id}">✅ 已调整</button>
+        <button type="button" class="btn primary" data-plan-act="confirm" data-plan-id="${id}">${needsActualAdjustment(p)?"记下实际调整":"✅ 已调整"}</button>
         <button type="button" class="btn" data-plan-act="edit" data-plan-id="${id}">编辑</button>
         <button type="button" class="btn danger" data-plan-act="del" data-plan-id="${id}">删除</button>
       </div>
@@ -4425,14 +4441,20 @@ function openPlans(){
   el("planList").scrollTop=0;
 }
 function closePlans(){ el("planModal").classList.remove("show"); }
-function planConfirm(id){
+function planConfirm(id,actual){
   const p=planList.filter(x=>String(x.id)===String(id))[0];
   if(!p) return;
-  const data=Object.assign({},p);
-  delete data.id; delete data.createdAt; delete data.updatedAt; delete data.src;
+  if(needsActualAdjustment(p) && !actual){
+    closePlans();
+    openForm(Object.assign({},p,{id:null,reviewTask:true,plan:"",item:"",before:"",after:"",time:nowLocal()}),"rec");
+    reviewPlanId=p.id; el("rmHead").textContent="记下实际做过的调整"; el("rmToList").style.display="none";
+    return;
+  }
+  const data=Object.assign({},p,actual);
+  delete data.id; delete data.createdAt; delete data.updatedAt; delete data.src; delete data.reviewTask; delete data.reviewBaseline;
   const rec=Object.assign({},data,{
     id:Date.now()+"_"+Math.random().toString(36).slice(2,7),
-    time:nowLocal(),
+    time:actual?.time||nowLocal(),
     createdAt:new Date().toISOString(),
     updatedAt:new Date().toISOString(),
     planId:String(p.id)
@@ -4449,6 +4471,7 @@ function planRemove(id){
   if(!p) return;
   planList=planList.filter(x=>String(x.id)!==String(p.id));
   savePlans(); renderPlanList();
+  window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:"plan"}}));
   toast("计划已删除","warn");
 }
 
@@ -4558,6 +4581,10 @@ el("planList").addEventListener("click",e=>{
   if(act==="edit"){
     const p=planList.filter(x=>String(x.id)===String(id))[0];
     if(p) openForm(p,"plan");
+    return;
+  }
+  if(act==="confirm"&&planList.some(p=>String(p.id)===id&&needsActualAdjustment(p))){
+    planConfirm(id);
     return;
   }
   /* 确认/删除都改成两步：第一次点变成「再点一次」，3 秒内再点才执行，防误触 */
@@ -4738,13 +4765,13 @@ el("lgFile").addEventListener("change",e=>{
 const __switchView=switchView;
 switchView=function(v){
   const aw=el("aiWrap");
-  if(v==="ai"){
-    viewMode="ai";
-    paintTopbarMode("ai");
-    paintViewTabs("ai");
+  if(v==="ai"||v==="today"){
+    viewMode=v;
+    paintTopbarMode(v);
+    paintViewTabs(v);
     ["statsBar","tableWrap","pager","sumWrap","dateCtrl","dateSumTableWrap","ledgerWrap"].forEach(id=>{ const n=el(id); if(n) n.classList.add("hidden"); });
     if(aw) aw.classList.remove("hidden");
-    try{ window.dispatchEvent(new CustomEvent("board:view",{detail:{view:"ai"}})); }catch(_){}
+    try{ window.dispatchEvent(new CustomEvent("board:view",{detail:{view:v}})); }catch(_){}
     return;
   }
   if(aw) aw.classList.add("hidden");

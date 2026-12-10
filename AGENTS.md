@@ -39,6 +39,9 @@
 
 ## 界面约定（v3.5.1 起）
 
+- v3.9.0 插件默认进入 `today`，与专业诊断页共用 `#aiWrap`。`reviewLink()` 负责本地证据和复查，HTTP、MCP、内置 AI 与手工回填共用 `normalizeDiagnosisItems()`。外部诊断返回原快照的 `scopeKey` 供看板自动匹配。
+- 手动观察保存在本机 `adledger_review_watch_v1`。核查待办沿用 `planAdd()`，附 `reviewTask` 和 `reviewBaseline`。`planConfirm()` 对核查待办及旧版 `src:"ai"` 计划打开实际调整表单，在保存时生成记录并清除跟进标记。单文件版隐藏 `#tabToday` 和 `#tabAi`。
+
 - **字号只用 5 档**：`--fs-xs/sm/md/lg/xl` = 11/12/13/15/20。`<style>` 里已全部变量化，新样式不要再写 `font-size:12.5px` 这种零散值；内联 `style` 里残留的也应逐步收掉。
 - **顶栏结构**：`#topbar` 只放标题、来源徽章、视图页签和 `.topacts`（主操作 → `.topsep` → 记录操作 → `.topsep` → `.iconbtn`）。明细页的搜索/排序/显示列/清空筛选在 `#detailTools`（`.detailbar`），**不在 topbar 里**；`paintTopbarMode()` 负责给它加 `hidden`，加新控件不要塞回顶栏。
 - **选中态**统一用 `.btn.on`（主色描边 + `--soft` 底）。汇总页时间快捷按钮靠 `dateQuick` + `paintDateQuick()` 维护，手改日期会自动变成 `custom` 并取消选中，别另写一套。

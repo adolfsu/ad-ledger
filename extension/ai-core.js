@@ -11,7 +11,7 @@
 
   var CATEGORIES = [
     { key: "stop",   label: "紧急止损 / 考虑关停", short: "紧急止损", color: "red",    order: 1, desc: "持续大额亏损、多次调整仍无效、或成交极度不稳定且持续烧钱" },
-    { key: "adjust", label: "持续亏损 / 继续调整", short: "继续调整", color: "orange", order: 2, desc: "连续亏损达标（默认≥3天）或触及大额亏损线（单日30/3日100/7日200），需控限额或调投产" },
+    { key: "adjust", label: "持续亏损 / 继续调整", short: "继续调整", color: "orange", order: 2, desc: "连续亏损或触及方案的大额亏损线，优先核查成交、推广费和近期调整" },
     { key: "minor",  label: "偶有亏损 / 择机微调", short: "偶有亏损", color: "yellow", order: 3, desc: "整体微盈或打平、偶发1~2天亏损，或成交有波动可精细化微调" },
     { key: "watch",  label: "观察中 / 暂不动",     short: "观察中",   color: "blue",   order: 4, desc: "刚调整完处于观察期、亏损明显收窄、或偶发单数据不足暂不轻动" },
     { key: "scale",  label: "盈利良好 / 建议拉升", short: "盈利拉升", color: "green",  order: 5, desc: "利润率达标（默认>30%）且日常稳定成交（排除偶发一两单虚假高利），适合拉升流量" },
@@ -80,25 +80,25 @@
         {
           id: "stop_bleeding",
           name: "紧急止血排查",
-          desc: "重点筛选连续亏损、触发 30/100/200 大额亏损线、以及多次调整仍无效的烧钱链接，给出降限额或关停方案。",
+          desc: "筛选持续亏损、触及大额亏损线及调整后继续恶化的链接。",
           days: 7,
           minAd: 10,
           minAmount: 0,
           includeNoAd: false,
           thresholds: Object.assign({}, DEFAULT_THRESHOLDS),
-          customPrompt: "重点关注止损优先级：先识别应该立刻关停付费或大幅砍限额的链接，再区分可以通过微调投产目标救回来的链接；给建议时尽量写出具体调整项与方向。",
+          customPrompt: "优先查看仍在扩大亏损且尚未处理的链接，结合调整记录选出下一步应核查的证据。",
           updatedAt: now
         },
         {
           id: "scale_winners",
           name: "潜力放量挖掘",
-          desc: "聚焦利润率 > 30%、出单稳定、平衡投产余量足的优质链接，找出可以放大预算与拉升流量的标的。",
+          desc: "筛选盈利达标且有持续成交的链接，核对成交稳定性与近期走势。",
           days: 14,
           minAd: 0,
           minAmount: 100,
           includeNoAd: true,
           thresholds: Object.assign({}, DEFAULT_THRESHOLDS, { minDailyAmount: 80 }),
-          customPrompt: "严格过滤掉「偶发单虚假高利润率」链接，只把连续稳定出单、盈利扎实且未出现下滑趋势的链接归入「盈利良好 / 建议拉升」，并给出放量节奏建议（防止猛加预算拉崩投产）。",
+          customPrompt: "排除依靠偶发成交的高利润率，优先跟进稳定盈利、近期走势平稳的链接。",
           updatedAt: now
         }
       ],
@@ -140,7 +140,15 @@
     var def = defaultProfile();
     if (!raw || typeof raw !== "object") return def;
     var presets = Array.isArray(raw.presets) && raw.presets.length ? raw.presets : def.presets;
+    const legacyDefaults = {
+      stop_bleeding: ["重点筛选连续亏损、触发 30/100/200 大额亏损线、以及多次调整仍无效的烧钱链接，给出降限额或关停方案。", "重点关注止损优先级：先识别应该立刻关停付费或大幅砍限额的链接，再区分可以通过微调投产目标救回来的链接；给建议时尽量写出具体调整项与方向。"],
+      scale_winners: ["聚焦利润率 > 30%、出单稳定、平衡投产余量足的优质链接，找出可以放大预算与拉升流量的标的。", "严格过滤掉「偶发单虚假高利润率」链接，只把连续稳定出单、盈利扎实且未出现下滑趋势的链接归入「盈利良好 / 建议拉升」，并给出放量节奏建议（防止猛加预算拉崩投产）。"]
+    };
     presets = presets.map(function (p) {
+      if (Object.hasOwn(legacyDefaults, p.id)) {
+        const [desc, prompt] = legacyDefaults[p.id], current = def.presets.find(x => x.id === p.id);
+        p = {...p, desc:p.desc === desc ? current.desc : p.desc, customPrompt:p.customPrompt === prompt ? current.customPrompt : p.customPrompt};
+      }
       return Object.assign({
         id: "p_" + Date.now(),
         name: "未命名方案",
@@ -177,8 +185,10 @@
   function toNum(v) {
     if (v == null || v === "") return NaN;
     if (typeof v === "number") return isFinite(v) ? v : NaN;
-    var n = parseFloat(String(v).replace(/,/g, "").replace(/%$/, ""));
-    return isNaN(n) ? NaN : n;
+    const text = String(v).trim();
+    if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return NaN;
+    const n = Number(text.replace(/,/g, ""));
+    return Number.isFinite(n) ? n : NaN;
   }
   function num0(v) { var n = toNum(v); return isNaN(n) ? 0 : n; }
   function r2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
@@ -201,7 +211,7 @@
     return Math.round((new Date(pb[0], pb[1] - 1, pb[2]) - new Date(pa[0], pa[1] - 1, pa[2])) / 864e5);
   }
   function calcRoi(amount, ad, profit) {
-    var rate = amount ? Math.round((ad + profit) / amount * 1e5) / 1e5 : NaN;
+    var rate = amount > 0 ? Math.round((ad + profit) / amount * 1e5) / 1e5 : NaN;
     return (isNaN(rate) || rate <= 0) ? NaN : Math.round(1 / rate * 100) / 100;
   }
 
@@ -218,7 +228,7 @@
     opts = opts || {};
     var preset = opts.preset || defaultProfile().presets[0];
     var th = normThresholds(preset.thresholds);
-    var days = opts.days != null ? Number(opts.days) : Number(preset.days || 7);
+    var days = Number(opts.days ?? preset.days ?? 7);
     var shopSet = null;
     if (opts.shops) {
       var arr = Array.isArray(opts.shops) ? opts.shops : Array.from(opts.shops);
@@ -227,6 +237,7 @@
 
     /* 1. 先按店铺过滤，找出数据覆盖到的最新日期与最早日期 */
     var validRows = [];
+    const reportDates = new Set();
     var minDate = "", maxDate = "";
     for (var i = 0; i < (rows || []).length; i++) {
       var r = rows[i];
@@ -236,6 +247,7 @@
       if (!code || !/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
       if (shopSet && !shopSet.has(r["店铺名称"] || "")) continue;
       validRows.push(r);
+      reportDates.add(d);
       if (!minDate || d < minDate) minDate = d;
       if (!maxDate || d > maxDate) maxDate = d;
     }
@@ -302,6 +314,7 @@
         dayObj = { d: dt, amt: 0, cost: 0, prof: 0, gm: 0, ad: 0 };
         entry.daysMap.set(dt, dayObj);
       }
+      if (["商品销售数据-商品销售金额(扣退)", "利润-经营利润", "利润-其中：推广费"].some(key => !Number.isFinite(toNum(row[key])))) entry.incomplete = true;
       dayObj.amt += num0(row["商品销售数据-商品销售金额(扣退)"]);
       dayObj.cost += num0(row["商品销售数据-商品销售成本(扣退)"]);
       dayObj.prof += num0(row["利润-经营利润"]);
@@ -311,14 +324,21 @@
 
     var date3Start = shiftDate(toDate, -2);
     var date7Start = shiftDate(toDate, -6);
+    const coversLastDays = n => spanDays >= n && winDates.slice(-n).every(date => reportDates.has(date));
+    const covers3d = coversLastDays(3), covers7d = coversLastDays(7);
+    const reportDays = winDates.filter(date => reportDates.has(date)).length;
+    const adjustmentDays = Number(opts.adjustmentDays ?? 7);
+    const earliestAdjustment = adjustmentDays > 0 ? shiftDate(toDate, -adjustmentDays) : fromDate;
 
     var digests = [];
     var skippedCount = 0;
+    var incompleteCount = 0;
 
     linkMap.forEach(function (entry, lk) {
+      if (entry.incomplete) { incompleteCount++; return; }
       var totalAmount = 0, totalCost = 0, totalProfit = 0, totalGm = 0, totalAd = 0;
       var activeDays = 0, adDays = 0, profitDays = 0, lossDays = 0;
-      var maxSingleDayAmount = 0, maxSingleDayLoss = 0;
+      var maxSingleDayAmount = 0, maxSingleDayLoss = 0, maxLossDate = "";
       var profit1d = 0, profit3d = 0, profit7d = 0;
       var lastDataDate = "", lastDayProfit = 0;
       var seriesFull = [];
@@ -344,7 +364,7 @@
         if (prof > 0) profitDays++;
         if (prof < 0) lossDays++;
         if (amt > maxSingleDayAmount) maxSingleDayAmount = amt;
-        if (prof < 0 && -prof > maxSingleDayLoss) maxSingleDayLoss = -prof;
+        if (prof < 0 && -prof >= maxSingleDayLoss) { maxSingleDayLoss = -prof; maxLossDate = wd; }
 
         if (wd === toDate) profit1d += prof;
         if (wd >= date3Start && wd <= toDate) profit3d += prof;
@@ -413,7 +433,7 @@
 
       /* 走势：前半段 vs 后半段（至少 4 天才评） */
       var trend = "stable";
-      if (spanDays >= 4) {
+      if (spanDays >= 4 && reportDays === spanDays) {
         var mid = Math.floor(spanDays / 2);
         var p1Amt = 0, p1Prof = 0, p2Amt = 0, p2Prof = 0;
         for (var u = 0; u < spanDays; u++) {
@@ -427,13 +447,14 @@
         else if (pr2 > pr1 + Math.max(10, Math.abs(pr1) * 0.25)) trend = "improving";
       }
 
-      var profitRate = totalAmount > 0 ? (totalProfit / totalAmount) * 100 : (totalProfit < 0 ? -100 : NaN);
+      var profitRate = totalAmount > 0 ? (totalProfit / totalAmount) * 100 : NaN;
       var adRate = totalAmount > 0 ? (totalAd / totalAmount) * 100 : NaN;
-      var roi = calcRoi(totalAmount, totalAd, totalProfit);
+      var roi = totalAmount > 0 ? calcRoi(totalAmount, totalAd, totalProfit) : NaN;
 
       /* 历史调整记录与待办计划 */
       var rawRecs = recMap.get(lk) || [];
-      var recentRecs = rawRecs.slice(0, 3).map(function (rc) {
+      var latestRecordDate = String(rawRecs[0]?.time || "").slice(0, 10);
+      var recentRecs = rawRecs.filter(rc => rc.time && String(rc.time).slice(0, 10) <= toDate).slice(0, 3).map(function (rc) {
         var rDate = String(rc.time || "").slice(0, 10);
         var vd = opts.verdictFn ? opts.verdictFn(rc) : null;
         return {
@@ -453,22 +474,23 @@
         return {
           item: pl.item || pl.plan || "调整",
           before: pl.before || "",
-          after: pl.after || ""
+          after: pl.after || "",
+          reviewBaseline: pl.reviewTask ? pl.reviewBaseline : undefined
         };
       });
 
       /* 命中硬规则标记 */
       var hitFlags = [];
-      var hitConsec = consecLossDays >= th.consecLossDays;
-      var hit1d = maxSingleDayLoss >= th.bigLoss1d || (-profit1d) >= th.bigLoss1d;
-      var hit3d = (-profit3d) >= th.bigLoss3d;
-      var hit7d = (-profit7d) >= th.bigLoss7d;
+      var hitConsec = consecLossDays > 0 && consecLossDays >= th.consecLossDays;
+      var hit1d = maxSingleDayLoss > 0 && maxSingleDayLoss >= th.bigLoss1d;
+      var hit3d = covers3d && profit3d < 0 && -profit3d >= th.bigLoss3d;
+      var hit7d = covers7d && profit7d < 0 && -profit7d >= th.bigLoss7d;
       if (hitConsec) hitFlags.push("consec_loss");
       if (hit1d) hitFlags.push("big_loss_1d");
       if (hit3d) hitFlags.push("big_loss_3d");
       if (hit7d) hitFlags.push("big_loss_7d");
 
-      var minRequiredActiveDays = Math.min(spanDays, Math.max(2, Math.ceil(spanDays * th.minStableRatio)));
+      var minRequiredActiveDays = Math.max(2, Math.ceil(spanDays * th.minStableRatio));
       var isStableSales =
         activeDays >= minRequiredActiveDays &&
         top1DayShare <= th.maxTop1DayShare &&
@@ -518,7 +540,7 @@
           isUnstable ? "且成交不稳定" : "",
           repeatedInvalid ? "且近期调整判定无效" : ""
         ].filter(Boolean).join("，") + "。";
-        localAction = "高危烧钱，建议评估直接关停付费或大幅压低日限额止损。";
+        localAction = "先定位亏损扩大的日期，对照当天的扣退成交额、推广费和调整记录。";
       } else if (hitConsec || bigLossHits > 0) {
         if (recentAdjIn3d && trend === "improving" && !hit7d) {
           localCategory = "watch";
@@ -534,13 +556,13 @@
             hit3d ? ("近3日累亏 ¥" + r2(-profit3d)) : "",
             hit1d ? ("单日最高亏 ¥" + r2(maxSingleDayLoss)) : ""
           ].filter(Boolean).join("，") + "。";
-          localAction = "建议立即调整投产目标或下调日限额，压缩亏损敞口。";
+          localAction = "查看亏损开始时的成交与推广费变化，再核查最近一次调整。";
         }
       } else if (isHighProfit && isStableSales) {
         localCategory = "scale";
         localUrgency = 3;
         localReason = "利润率 " + r1(profitRate) + "%（>" + th.goodProfitRate + "%），" + activeDays + "/" + spanDays + " 天有成交，最高单日占比 " + Math.round(top1DayShare * 100) + "%，出单稳定。";
-        localAction = "盈利稳健，可逐步拉升流量/小幅提升预算或微降投产目标放量。";
+        localAction = "核对成交是否持续分布在多个日期，将稳定盈利的链接列为后续跟进对象。";
       } else if (isHighProfit && !isStableSales) {
         localCategory = "watch";
         localUrgency = 2;
@@ -550,7 +572,7 @@
         localCategory = "minor";
         localUrgency = 2;
         localReason = (lossDays > 0 ? ("区间内有 " + lossDays + " 天亏损（整体净利 ¥" + r2(totalProfit) + "）") : "整体未亏") + (isUnstable ? "，日成交波动偏大" : "") + "。";
-        localAction = isUnstable ? "成交稳定性不足，可微调出价或控预算观察。" : "偶发亏损、体量可控，可择机做小幅优化。";
+        localAction = isUnstable ? "查看成交是否集中在少数日期，再观察下一期走势。" : "对照亏损日与相邻日期的成交和推广费。";
       } else {
         localCategory = "watch";
         localUrgency = 1;
@@ -558,6 +580,11 @@
         localAction = "保持当前设置继续观察。";
       }
 
+      const previousDay = seriesFull.at(-2), lastDay = seriesFull.at(-1);
+      const afterAdjustmentWorse = !!(latestRecordDate >= earliestAdjustment && latestRecordDate >= fromDate && previousDay?.hasRow && lastDay.hasRow &&
+        previousDay.d > latestRecordDate && lastDay.prof < 0 && lastDay.prof < previousDay.prof);
+      if (afterAdjustmentWorse) hitFlags.push("after_adjustment");
+      if (previousDay?.hasRow && lastDay.hasRow && lastDay.amt < previousDay.amt && lastDay.ad > 0 && lastDay.ad >= previousDay.ad) hitFlags.push("sales_ad_change");
       digests.push({
         linkId: entry.linkId,
         title: entry.title || ("链接 " + entry.linkId),
@@ -584,7 +611,9 @@
         profit1d: r2(profit1d),
         profit3d: r2(profit3d),
         profit7d: r2(profit7d),
+        covers3d, covers7d,
         maxSingleDayLoss: r2(maxSingleDayLoss),
+        maxLossDate,
         lastDataDate: lastDataDate,
         lastDayProfit: r2(lastDayProfit),
         activeRatio: r2(activeRatio),
@@ -593,9 +622,11 @@
         trend: trend,
         hitFlags: hitFlags,
         recentRecs: recentRecs,
+        latestRecordDate,
+        afterAdjustmentWorse,
         pendingPlans: linkPlans,
         dailySeries: seriesFull.slice(-14).map(function (x) {
-          return { d: x.d.slice(5), amt: x.amt, ad: x.ad, prof: x.prof, pr: x.pr };
+          return { d: x.d.slice(5), date: x.d, hasRow: x.hasRow, amt: x.amt, ad: x.ad, prof: x.prof, pr: x.pr };
         }),
         localCategory: localCategory,
         localUrgency: localUrgency,
@@ -614,16 +645,95 @@
     return {
       scope: {
         latestDate: maxDate,
+        requestedDays: days,
         fromDate: fromDate,
         toDate: toDate,
         windowDays: spanDays,
         totalRows: windowRowCount,
+        reportDays,
         totalLinks: digests.length,
         skippedCount: skippedCount,
+        incompleteCount,
         shops: shopSet ? Array.from(shopSet) : []
       },
       digests: digests
     };
+  }
+
+  const REVIEW_FOCUS = {
+    sales_ad: "对照扣退成交额与推广费，定位亏损开始或扩大的日期。",
+    adjustment: "把最近一次调整与调整后的逐日利润放在一起，核查变化从哪天开始。",
+    stability: "核对成交是否集中在少数日期，再用后续报表复查成交和利润的持续性。",
+    observe: "对照后续报表的净利润和成交走势，观察变化能否持续。"
+  };
+
+  function observationKey(d, scope, preset) {
+    return JSON.stringify([preset.id, scope.requestedDays, (scope.shops || []).slice().sort(), d.shops.slice().sort(), d.linkId.toLowerCase()]);
+  }
+  function observationBaseline(d, scope, preset) {
+    return { key: observationKey(d, scope, preset), date: scope.toDate, thresholds: [preset.thresholds.consecLossDays, preset.thresholds.bigLoss1d, preset.thresholds.bigLoss3d, preset.thresholds.bigLoss7d].join("/"),
+      profit3d: d.covers3d ? d.profit3d : null, profit7d: d.covers7d ? d.profit7d : null, profit1d: d.lastDataDate === scope.toDate ? d.profit1d : null,
+      flags: d.hitFlags.filter(key => key.startsWith("big_loss_") || key === "consec_loss") };
+  }
+
+  // 事实、区间和金额取自本次报表。模型可以选择证据、核查方向及一条已有习惯。
+  function reviewLink(d, scope, preset, model, habits, observation) {
+    const t = preset.thresholds, flags = new Set(d.hitFlags), facts = new Map();
+    if (flags.has("big_loss_3d")) facts.set("big_loss_3d", `近3日净亏 ¥${-d.profit3d}，达到方案亏损线 ¥${t.bigLoss3d}。`);
+    if (flags.has("big_loss_7d")) facts.set("big_loss_7d", `近7日净亏 ¥${-d.profit7d}，达到方案亏损线 ¥${t.bigLoss7d}。`);
+    if (flags.has("big_loss_1d")) facts.set("big_loss_1d", `${d.maxLossDate} 单日净亏 ¥${d.maxSingleDayLoss}，达到方案亏损线 ¥${t.bigLoss1d}。`);
+    if (flags.has("consec_loss")) facts.set("consec_loss", `截至 ${d.lastDataDate} 已连续亏损 ${d.consecLossDays} 天，方案标准为 ${t.consecLossDays} 天。`);
+    const prev = d.dailySeries.at(-2), last = d.dailySeries.at(-1);
+    if (d.afterAdjustmentWorse) facts.set("after_adjustment", `${d.latestRecordDate} 调整后，经营利润从 ${prev.d} 的 ¥${prev.prof} 降至 ${last.d} 的 ¥${last.prof}。`);
+    if (flags.has("sales_ad_change")) facts.set("sales_ad_change", `${prev.d} 至 ${last.d} 扣退成交额从 ¥${prev.amt} 降至 ¥${last.amt}，同期推广费${prev.ad === last.ad ? `持平于 ¥${last.ad}` : `从 ¥${prev.ad} 升至 ¥${last.ad}`}。`);
+    if (flags.has("good_profit_stable")) facts.set("good_profit_stable", `区间利润率 ${d.profitRate}%（方案盈利线 ${t.goodProfitRate}%），${d.activeDays}/${d.windowDays} 天有成交，达到稳定盈利标准。`);
+    if (flags.has("fake_high_profit")) facts.set("fake_high_profit", `区间利润率 ${d.profitRate}%，成交稳定性尚未达到方案标准。`);
+    if (d.trend === "worsening") facts.set("worsening", "区间后半段的日均净利润低于前半段。");
+    if (d.trend === "improving") facts.set("improving", "区间后半段的日均净利润高于前半段。");
+    if (d.trend === "cliff_drop") facts.set("cliff_drop", "区间后半段的日均扣退成交额明显低于前半段。");
+    facts.set("period_profit", `区间经营利润 ¥${d.totalProfit}，推广费 ¥${d.totalAd}。`);
+
+    const severe = d.hitFlags.some(key => key.startsWith("big_loss_"));
+    const baseline = observationBaseline(d, scope, preset);
+    const comparable = b => b?.key === baseline.key && Array.isArray(b.flags) && b.date <= scope.toDate && (!d.latestRecordDate || b.date >= d.latestRecordDate);
+    const hasWatch = comparable(observation);
+    const prior = [observation, ...d.pendingPlans.map(p => p.reviewBaseline)].filter(comparable).sort((a, b) => b.date.localeCompare(a.date) || (b.at || 0) - (a.at || 0))[0];
+    const periods = [["profit1d", "单日", t.bigLoss1d], ["profit3d", "近3日", t.bigLoss3d], ["profit7d", "近7日", t.bigLoss7d]];
+    const change = prior && periods.find(([key, , limit]) => Number.isFinite(prior[key]) && Number.isFinite(baseline[key]) && baseline[key] < 0 && r2(prior[key] - baseline[key]) >= Math.max(0.01, limit));
+    const escalated = !!prior && ((prior.thresholds === baseline.thresholds && baseline.flags.some(k => !prior.flags.includes(k))) || !!change);
+    if (escalated) facts.set("review_change", change ? `与 ${prior.date} 跟进时相比，${change[1]}经营利润从 ¥${prior[change[0]]} 降至 ¥${baseline[change[0]]}。` : `与 ${prior.date} 跟进时相比，本次新增命中${baseline.flags.filter(k => !prior.flags.includes(k)).map(k => FLAG_META[k].label).join("、")}。`);
+    const pending = d.pendingPlans.length > 0;
+    const recent = flags.has("recent_adj") || d.latestRecordDate > scope.toDate;
+    const watching = !escalated && (hasWatch || (recent && !d.afterAdjustmentWorse));
+    const stable = flags.has("good_profit_stable") && !severe && !d.afterAdjustmentWorse;
+    const unhandled = flags.has("consec_loss") && !pending && !watching &&
+      (!d.latestRecordDate || d.latestRecordDate < shiftDate(d.lastDataDate, 1 - d.consecLossDays));
+    let category = model?.category || d.localCategory;
+    if (!model?._userFixed && ((category === "scale" && !stable) || (["stop", "adjust"].includes(category) && !d.lossDays))) category = d.localCategory;
+    const lossWorsening = d.totalProfit < 0 && ["worsening", "cliff_drop"].includes(d.trend);
+    const attention = escalated || (!watching && !pending &&
+      (d.afterAdjustmentWorse || severe || unhandled || stable || lossWorsening || ["stop", "adjust"].includes(category)));
+    const urgency = model?.urgency || d.localUrgency;
+    const rank = escalated ? 0 : watching || pending ? 5 : d.afterAdjustmentWorse ? 0 : severe ? 1 : unhandled ? 2 : stable ? 4 : 3;
+    const evidence = new Set();
+    if (severe) evidence.add(facts.keys().next().value);
+    if (escalated) evidence.add("review_change");
+    for (const k of model?.evidenceKeys || []) if (facts.has(k)) evidence.add(k);
+    if (d.afterAdjustmentWorse) evidence.add("after_adjustment");
+    if (flags.has("sales_ad_change")) evidence.add("sales_ad_change");
+    for (const k of facts.keys()) evidence.add(k);
+    const reason = [...evidence].slice(0, 3).map(k => facts.get(k)).join("");
+    let focus = model?.focus;
+    if (!Object.hasOwn(REVIEW_FOCUS, focus) || (focus === "adjustment" && !d.recentRecs.length)) {
+      focus = watching ? "observe" : d.afterAdjustmentWorse ? "adjustment" : stable || flags.has("fake_high_profit") ? "stability" : "sales_ad";
+    }
+    const habit = model?.habitId ? habits.find(h => h.id === model.habitId) : null;
+    const reference = `${scope.fromDate} 至 ${scope.toDate} 平衡投产（盈亏参考）${d.roi == null ? "暂无可用值" : d.roi.toFixed(2)}`;
+    let action = REVIEW_FOCUS[focus];
+    if (focus === "sales_ad" && flags.has("sales_ad_change")) action = `先查 ${last.date} 的成交回落，核对当天推广花费是否仍有成交支撑，再决定是否收紧投放。`;
+    if (focus === "stability" && stable) action = "核对盈利是否来自多个成交日。后续报表若继续稳定，可列为扩大投放的候选。";
+    return { severe, escalated, escalationLabel: change ? "跟进后亏损扩大" : "新增亏损信号", watching, hasWatch, pending, stable, unhandled, attention, rank, urgency, category, reason,
+      facts: [...facts.values()], evidenceKeys: [...facts.keys()], action, reference, habit, baseline };
   }
 
   /* ---------------- 第三本档案：历史实战画像自动统计 ---------------- */
@@ -694,19 +804,20 @@
       ad: d.totalAd,
       prof: d.totalProfit,
       pr: d.profitRate,
-      roi: d.roi,
+      breakEvenRoi: d.roi,
       consecLoss: d.consecLossDays,
       lossDays: d.lossDays,
-      p1d: d.profit1d,
-      p3d: d.profit3d,
-      p7d: d.profit7d,
+      p1d: d.dailySeries.at(-1).hasRow ? d.profit1d : null,
+      p3d: d.covers3d ? d.profit3d : null,
+      p7d: d.covers7d ? d.profit7d : null,
       max1dLoss: d.maxSingleDayLoss,
       top1Share: d.top1DayShare,
       cv: d.cvAmount,
       trend: d.trend,
       flags: d.hitFlags,
+      afterAdjustmentWorse: d.afterAdjustmentWorse,
       localPre: d.localCategory,
-      daily: d.dailySeries.slice(-7).map(function (x) { return x.d + ":额" + Math.round(x.amt) + "/费" + Math.round(x.ad) + "/利" + Math.round(x.prof); })
+      daily: d.dailySeries.slice(-7).map(function (x) { return x.hasRow ? x.d + ":额" + x.amt + "/费" + x.ad + "/利" + x.prof : x.d + ":无报表行"; })
     };
     if (d.recentRecs && d.recentRecs.length) {
       out.recs = d.recentRecs.map(function (r) {
@@ -722,10 +833,10 @@
   function buildBatchPrompt(batchDigests, ctx) {
     var preset = ctx.preset || defaultProfile().presets[0];
     var th = normThresholds(preset.thresholds);
-    var habits = (ctx.habits || []).map(function (h, idx) { return (idx + 1) + ". " + h.text; });
+    var habits = (ctx.habits || []).map(function (h) { return h.id + " · " + h.text; });
     var recentFb = (ctx.feedback || []).slice(0, 12).map(function (f) {
       if (f.type === "plan_diff") {
-        return "- 计划采纳修正（" + f.linkId + "）：AI建议「" + (f.aiSuggestion || "") + "」，老板实际改为「" + (f.userActual || "") + "」";
+        return "- 待办草案修改（" + f.linkId + "）：原建议「" + (f.aiSuggestion || "") + "」，用户计划「" + (f.userActual || "") + "」。实际执行以台账为准。";
       }
       return "- 分类纠偏（" + f.linkId + "）：AI判为「" + (f.aiCategory || "") + "」，老板改为「" + (f.userCategory || "") + "」，理由：" + (f.userNote || "未填");
     });
@@ -737,7 +848,7 @@
     var compact = batchDigests.map(function (d) { return compactDigestForPrompt(d, !!ctx.maskShop, shopAliasMap); });
 
     var sys = [
-      "你是资深电商付费投放操盘顾问，正在帮老板批量诊断商品链接的投放盈亏状态并给出落地调整动作。",
+      "按报表与用户规则检索、分类、排序。breakEvenRoi 是本区间盈亏平衡参考。实际投产、日限额、出价和应调幅度均无报表依据，禁止推断或开具参数。只选择本链接有证据的核查方向。",
       "严格遵守以下 6 个固定分类 key（只能填这 6 个英文 key 之一）：",
       CATEGORIES.map(function (c) { return "- " + c.key + "（" + c.label + "）：" + c.desc; }).join("\n"),
       "",
@@ -747,13 +858,14 @@
       "- 盈利良好：利润率 > " + th.goodProfitRate + "%，且必须满足稳定成交（活跃天数占比 ≥ " + Math.round(th.minStableRatio * 100) + "%，最高单日占比 ≤ " + Math.round(th.maxTop1DayShare * 100) + "%，日均成交 ≥ ¥" + th.minDailyAmount + "）。若 flags 含 fake_high_profit，说明是偶发单拉高的虚假高利润率，严禁归为 scale。",
       preset.customPrompt ? ("- 当前方案补充要求：" + preset.customPrompt) : "",
       "",
-      habits.length ? ("【二、老板个人操盘习惯本（优先级极高，请务必贴合）】\n" + habits.join("\n")) : "",
+      habits.length ? ("【二、按已保存习惯选择核查方向和优先次序。盈亏、稳定性和数值以当前方案的报表证据为准】\n" + habits.join("\n")) : "",
       recentFb.length ? ("【三、老板近期纠偏与修改记录（避免重复犯同样误判）】\n" + recentFb.join("\n")) : "",
       stats.length ? ("【四、老板历史常用有效手法】\n" + stats.join("；")) : "",
       "",
       "【输出要求】",
       "必须严格只返回一个 JSON 对象（不要任何多余说明或 Markdown 包裹），格式如下：",
-      '{"summary":"本批2句话总体盘面观察","items":[{"linkId":"原样返回linkId","category":"stop|adjust|minor|watch|scale|ignore","urgency":1-5的整数,"reason":"40~80字大白话，点出具体亏损/稳定度/历史调整依据","action":"具体可执行的调整动作（如降日限额/调投产/关停/小幅放量/观察几天）","risk":"简短风险或注意事项（可空字符串）","suggestedPlan":{"item":"如日限额/投产目标/计划状态","before":"当前状态或空","after":"建议调整方向","reason":"简短原因","next":"后续观察计划"}}]}',
+      '{"items":[{"linkId":"原样返回linkId","category":"stop|adjust|minor|watch|scale|ignore","urgency":4,"evidenceKeys":["big_loss_3d"],"focus":"sales_ad","habitId":""}]}',
+      "evidenceKeys 从本链接的亏损、稳定性、走势或调整标记中选择，也可选 period_profit；sales_ad_change 表示成交下滑同时推广费持平或增加。focus 取 sales_ad（成交与推广费）、adjustment（调整后走势）、stability（成交稳定性）、observe（观察）。habitId 仅填写实际影响判断的已有习惯 ID。具体数值由插件从本地报表引用。",
       "要求：输入有几个链接，items 就必须返回几个，不能漏掉任何一个 linkId；用通俗运营大白话，不要空泛套话。"
     ].filter(Boolean).join("\n");
 
@@ -825,6 +937,15 @@
     throw new Error("无法从回复中解析出 JSON（开头：" + s.slice(0, 100) + "）");
   }
 
+  function normalizePlanSuggestions(plans) {
+    const links = new Map();
+    for (const p of Array.isArray(plans) ? plans : []) {
+      const id = String(p?.linkId || "").trim();
+      if (id) links.set(id.toLowerCase(), {linkId: id});
+    }
+    return [...links.values()];
+  }
+
   function normalizeDiagnosisItems(parsed) {
     var arr = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.items) ? parsed.items : []);
     var out = [];
@@ -833,26 +954,16 @@
       var id = String(it.linkId || it.id || "").trim();
       if (!id) return;
       var cat = String(it.category || "").trim().toLowerCase();
-      if (!CAT_MAP[cat]) cat = "watch";
+      if (!Object.hasOwn(CAT_MAP, cat)) cat = "watch";
       var urg = Math.max(1, Math.min(5, Math.round(Number(it.urgency) || (cat === "stop" ? 5 : cat === "adjust" ? 4 : cat === "scale" ? 3 : 2))));
       var item = {
         linkId: id,
         category: cat,
         urgency: urg,
-        reason: String(it.reason || "").trim(),
-        action: String(it.action || "").trim(),
-        risk: String(it.risk || "").trim()
+        focus: Object.hasOwn(REVIEW_FOCUS, it.focus) ? it.focus : "",
+        evidenceKeys: Array.isArray(it.evidenceKeys) ? it.evidenceKeys.filter(k => typeof k === "string").slice(0, 4) : [],
+        habitId: typeof it.habitId === "string" ? it.habitId : ""
       };
-      if (it.suggestedPlan && typeof it.suggestedPlan === "object") {
-        item.suggestedPlan = {
-          plan: String(it.suggestedPlan.plan || "").trim(),
-          item: String(it.suggestedPlan.item || "").trim(),
-          before: String(it.suggestedPlan.before || "").trim(),
-          after: String(it.suggestedPlan.after || "").trim(),
-          reason: String(it.suggestedPlan.reason || item.reason || "").trim(),
-          next: String(it.suggestedPlan.next || item.action || "").trim()
-        };
-      }
       out.push(item);
     });
     return {
@@ -937,11 +1048,14 @@
     ensureProfile: ensureProfile,
     normThresholds: normThresholds,
     buildLinkDigests: buildLinkDigests,
+    observationKey,
+    reviewLink,
     buildActionStats: buildActionStats,
     buildBatchPrompt: buildBatchPrompt,
     buildHabitOptimizePrompt: buildHabitOptimizePrompt,
     extractJson: extractJson,
     normalizeDiagnosisItems: normalizeDiagnosisItems,
+    normalizePlanSuggestions,
     applyRuleUpdates: applyRuleUpdates,
     calcRoi: calcRoi,
     r2: r2,

@@ -9,6 +9,7 @@
   var PROFILE_KEY = "adlog_ai_profile_v1";
   var CACHE_KEY = "adledger_ai_cache_v1";
   var SEEN_EXT_KEY = "adledger_ext_seen_v1";
+  const WATCH_KEY = "adledger_review_watch_v1";
 
   var PROVIDERS = [
     { id: "deepseek",      name: "DeepSeek（推荐）",      baseUrl: "https://api.deepseek.com/v1",                                 model: "deepseek-chat" },
@@ -49,7 +50,12 @@
     digests: [],
     digestMap: new Map(),
     actionStats: null,
-    /* 当前展示的诊断结果：{ source: "local"|"builtin_ai"|"external_agent", agent, at, presetId, summary, tableSig, items: Map<linkId, item> } */
+    observations: {},
+    reviewEntries: [],
+    todayFilter: "attention",
+    todayPage: 0,
+    revision: 0,
+    /* 当前诊断的来源、时间、方案与逐链接分类。 */
     activeResult: null,
     cacheMap: {},            // cacheKey -> serialized result
     localFixes: {},          // cacheKey -> { [linkIdLower]: fixedItem }，保留本地初筛模式下的人工纠偏
@@ -128,7 +134,7 @@
   }
   function effectiveDays() {
     if (state.daysOverride !== null) return state.daysOverride;
-    return Number(activePreset().days || 7);
+    return Number(activePreset().days ?? 7);
   }
   function tableFingerprint() {
     var rows = board ? board.getRows() : [];
@@ -136,14 +142,23 @@
     if (!rows.length) return "empty";
     return [
       meta ? meta.name : "",
+      meta ? meta.at : "",
       rows.length,
       rows[0] ? (rows[0]["日期"] + "|" + rows[0]["店铺款式编码"]) : "",
       rows[rows.length - 1] ? (rows[rows.length - 1]["日期"] + "|" + rows[rows.length - 1]["店铺款式编码"]) : ""
     ].join("#");
   }
   function currentCacheKey() {
-    var shopsKey = Array.from(state.shops).sort().join(",");
-    return [tableFingerprint(), activePreset().id, effectiveDays(), shopsKey].join("::");
+    const habits = state.profile.habits.map(h => [h.id, h.updatedAt || h.createdAt]);
+    return JSON.stringify([tableFingerprint(), activePreset().id, activePreset().updatedAt, effectiveDays(), [...state.shops].sort(), board.getWinDays(), habits]);
+  }
+  function pendingDiagnosis() {
+    const ext = state.extDiagnosis;
+    if (!ext?.id || ext.id === state.seenDiagId || (ext.presetId && ext.presetId !== activePreset().id)) return false;
+    return ext.scopeKey ? ext.scopeKey === currentCacheKey() : ext.at >= (board.getTableMeta()?.at || 0);
+  }
+  function configuredAi(cfg) {
+    return cfg?.baseUrl && cfg.model && (cfg.hasKey || cfg.provider === "ollama" || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(cfg.baseUrl));
   }
 
   async function ensureHostPermission(rawUrl) {
@@ -162,7 +177,7 @@
 
   /* ---------------- 持久化：档案与缓存 ---------------- */
   async function loadProfile() {
-    var kv = await storageGet([PROFILE_KEY, CACHE_KEY, SEEN_EXT_KEY]);
+    var kv = await storageGet([PROFILE_KEY, CACHE_KEY, SEEN_EXT_KEY, WATCH_KEY]);
     var raw = null;
     try { raw = kv[PROFILE_KEY] ? JSON.parse(kv[PROFILE_KEY]) : null; } catch (_) {}
     state.profile = core.ensureProfile(raw);
@@ -171,6 +186,7 @@
     }
     try { state.cacheMap = kv[CACHE_KEY] && typeof kv[CACHE_KEY] === "object" ? kv[CACHE_KEY] : {}; } catch (_) { state.cacheMap = {}; }
     state.seenDiagId = String(kv[SEEN_EXT_KEY] || "");
+    state.observations = kv[WATCH_KEY] || {};
   }
 
   async function saveProfile(triggerBridge) {
@@ -189,7 +205,6 @@
       agent: resObj.agent || "",
       at: resObj.at || Date.now(),
       presetId: resObj.presetId || activePreset().id,
-      summary: resObj.summary || "",
       items: itemsArr
     };
     /* 最多留最近 8 份缓存，避免存储膨胀 */
@@ -211,7 +226,6 @@
       agent: hit.agent || "",
       at: hit.at || 0,
       presetId: hit.presetId || "",
-      summary: hit.summary || "",
       items: map
     };
   }
@@ -221,6 +235,25 @@
     if ($("ai-module-style")) return;
     var css = `
 #aiWrap{overflow:hidden}
+#lossTicker{display:flex;align-items:center;gap:12px;padding:6px 22px;min-width:0;flex:none;background:color-mix(in srgb,var(--neg) 6%,var(--panel));border-bottom:1px solid var(--border)}
+#lossTicker button{font:inherit;font-size:var(--fs-sm);color:var(--text);background:transparent;border:0;cursor:pointer;padding:4px 2px}
+#lossTicker #lossCount{font-weight:650;color:var(--neg);flex:none}
+#lossTicker #lossStory{text-align:left;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#lossTicker #lossPause{color:var(--text2);font-size:var(--fs-xs);flex:none}
+.today-scroll{overflow:auto;min-height:0;flex:1;padding:22px clamp(12px,3vw,42px) 32px}
+.today-content{max-width:1120px;margin:0 auto}
+.today-head,.today-tools,.today-actions,.today-filterbar,.today-cardhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.today-head,.today-cardhead{justify-content:space-between}.today-head h2{margin:0;font-size:var(--fs-xl)}
+.today-scope,.today-meta{color:var(--text2);font-size:var(--fs-sm);margin:5px 0;overflow-wrap:anywhere}
+.today-filterbar{padding:13px 0;border-bottom:1px solid var(--border);margin-bottom:12px}
+.today-list{display:grid;gap:10px}.today-card{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:14px 16px;min-width:0}
+.today-card h3{font-size:var(--fs-lg);margin:0;overflow-wrap:anywhere}.today-status{color:var(--accent);font-size:var(--fs-sm)}
+.today-card[data-severe="true"] .today-status{color:var(--neg)}
+.today-card p,.today-card details{margin:6px 0;font-size:var(--fs-md);line-height:1.55;overflow-wrap:anywhere}
+.today-card p b,.today-card summary{color:var(--text2);font-weight:550}.today-card summary{cursor:pointer}
+.today-card details ul{padding-inline-start:1.35em;margin:6px 0}
+.today-actions{margin-top:12px}.today-ref{font-variant-numeric:tabular-nums}.today-pages{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:14px}
+@media(max-width:600px){#lossTicker{gap:5px;padding:5px 9px}.today-scroll{padding-top:12px}.today-card{padding:12px}.today-head{align-items:flex-start}}
 .ai-ctrl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 22px 10px;padding:11px 15px;border:1px solid var(--border);border-radius:16px;background:color-mix(in srgb,var(--panel) 88%,transparent);box-shadow:0 4px 16px rgba(25,35,50,.035);font-size:var(--fs-sm);color:var(--text2);flex-shrink:0}
 .ai-ctrl select,.ai-ctrl input[type="text"]{background:var(--panel);border:1px solid var(--border2);border-radius:10px;padding:5px 9px;color:var(--text);font-size:var(--fs-sm);outline:none}
 .ai-ctrl select:focus,.ai-ctrl input[type="text"]:focus{border-color:var(--accent)}
@@ -325,6 +358,7 @@
   }
 
   /* ---------------- 重算本地体检数据 ---------------- */
+  let digestCache = null;
   function recomputeDigests() {
     if (!board || !core || !state.profile) return;
     var rows = board.getRows() || [];
@@ -334,26 +368,26 @@
     var verdictFn = function (r) {
       try { return board.verdict(r, board.effect(r)); } catch (_) { return null; }
     };
-    var out = core.buildLinkDigests(rows, recs, plans, {
-      days: effectiveDays(),
-      shops: state.shops,
-      preset: preset,
-      verdictFn: verdictFn
-    });
-    state.scope = out.scope;
-    state.digests = out.digests;
-    state.digestMap = new Map();
-    out.digests.forEach(function (d) { state.digestMap.set(String(d.linkId).toLowerCase(), d); });
-    state.actionStats = core.buildActionStats(recs, verdictFn);
+    const key = JSON.stringify([state.revision, preset.id, preset.updatedAt, effectiveDays(), [...state.shops].sort(), board.getWinDays()]);
+    if (!digestCache || digestCache.rows !== rows || digestCache.key !== key) {
+      const out = core.buildLinkDigests(rows, recs, plans, {
+        days: effectiveDays(), shops: state.shops, adjustmentDays:board.getWinDays(), preset, verdictFn
+      });
+      state.scope = out.scope;
+      state.digests = out.digests;
+      state.digestMap = new Map(out.digests.map(d => [d.linkId.toLowerCase(), d]));
+      state.actionStats = core.buildActionStats(recs, verdictFn);
+      digestCache = { rows, key };
+    }
 
     /* 若当前结果不是刚加载的外部 Agent，尝试恢复同作用域的 AI 缓存；无缓存则用本地初筛 */
     var cached = restoreCacheForCurrentScope();
     if (cached && cached.items.size) {
       state.activeResult = cached;
-    } else if (!state.activeResult || state.activeResult.source !== "external_agent") {
+    } else {
       var localMap = new Map();
       var scopeFixes = state.localFixes[currentCacheKey()] || {};
-      out.digests.forEach(function (d) {
+      state.digests.forEach(function (d) {
         var lk = String(d.linkId).toLowerCase();
         if (scopeFixes[lk]) {
           localMap.set(lk, scopeFixes[lk]);
@@ -365,8 +399,7 @@
           urgency: d.localUrgency,
           reason: d.localReason,
           action: d.localAction,
-          risk: "",
-          suggestedPlan: null
+          risk: ""
         });
       });
       state.activeResult = {
@@ -374,7 +407,6 @@
         agent: "本地硬标准预体检",
         at: Date.now(),
         presetId: preset.id,
-        summary: "",
         items: localMap
       };
     }
@@ -383,22 +415,134 @@
   function diagForDigest(d) {
     var lk = String(d.linkId).toLowerCase();
     var hit = state.activeResult && state.activeResult.items ? state.activeResult.items.get(lk) : null;
-    if (hit) return hit;
-    return {
-      linkId: d.linkId,
-      category: d.localCategory,
-      urgency: d.localUrgency,
-      reason: d.localReason,
-      action: d.localAction,
-      risk: "",
-      _fallbackLocal: true
-    };
+    const r = reviews.get(lk);
+    return Object.assign({}, hit, { linkId: d.linkId, category: r?.category || d.localCategory,
+      urgency: hit?.urgency || d.localUrgency, reason: hit?._userFixed ? hit.reason : r?.reason || d.localReason,
+      action: r?.action || d.localAction, risk: "", _fallbackLocal: !hit });
+  }
+
+  let reviews = new Map();
+  const filters = { attention: "优先查看", unhandled: "连续亏损且还没处理", afterAdjustmentWorse: "调整后仍在恶化",
+    stable: "稳定盈利、值得跟进", watching: "观察中", pending: "已有待办", severe: "严重亏损" };
+  function observationKey(d) {
+    return core.observationKey(d, state.scope, activePreset());
+  }
+  function reviewRows() {
+    reviews = new Map();
+    return state.digests.map(d => {
+      const id = d.linkId.toLowerCase(), model = state.activeResult?.items.get(id);
+      const r = core.reviewLink(d, state.scope, activePreset(), model, state.profile.habits, state.observations[observationKey(d)]);
+      reviews.set(id, r);
+      return { d, r };
+    }).sort((a, b) => a.r.rank - b.r.rank || b.r.urgency - a.r.urgency || a.d.profit3d - b.d.profit3d || a.d.linkId.localeCompare(b.d.linkId));
+  }
+
+  let lossEntries = [], lossIndex = 0, lossPaused = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function paintLossStory() {
+    const current = lossEntries[lossIndex];
+    if (!current) return;
+    const {d, r} = current, story = $("lossStory");
+    story.dataset.link = d.linkId;
+    story.textContent = `${d.shop} · ${d.title}　${r.facts[0]}`;
+    story.title = `${story.textContent}　查看趋势与调整记录`;
+  }
+  function updateLossTicker(entries) {
+    const previous = lossEntries[lossIndex]?.d.linkId;
+    lossEntries = entries.filter(entry => entry.r.severe);
+    lossIndex = Math.max(0, lossEntries.findIndex(entry => entry.d.linkId === previous));
+    $("lossTicker").classList.toggle("hidden", !lossEntries.length);
+    $("lossCount").textContent = `严重亏损 ${lossEntries.length} 条`;
+    $("lossPause").hidden = lossEntries.length < 2;
+    $("lossPause").textContent = lossPaused ? "继续轮播" : "暂停轮播";
+    $("lossPause").setAttribute("aria-pressed", String(lossPaused));
+    paintLossStory();
+  }
+
+  function reviewSource(d) {
+    const result = state.activeResult, item = result?.items.get(d.linkId.toLowerCase());
+    if (item?._userFixed) return "人工纠偏";
+    if (!item || result.source === "local") return "本地规则";
+    return result.agent || (result.source === "external_agent" ? "本地 Agent" : "内置 AI");
+  }
+  function reviewTask(d, r) {
+    const shop = board.splitShop(d.shop);
+    return { linkId: d.linkId, title: d.title, shop: shop.shop || d.shop, platform: shop.platform || "",
+      item: "核查链接表现", before: "", after: "", plan: "", concl: "待观察", gstat: "进行中", reviewBaseline: {...r.baseline, at:Date.now()},
+      reason: `${reviewSource(d)} · ${activePreset().name}\n${diagForDigest(d).reason}\n${r.reference}` + (r.habit ? `\n引用的操盘习惯：${r.habit.text}` : ""),
+      next: r.action };
+  }
+  function addReviewTask(d, r) {
+    if (board.getPlans().some(p => String(p.linkId).trim().toLowerCase() === d.linkId.toLowerCase())) return false;
+    board.addPlanDirect(reviewTask(d, r), { src: "ai", reviewTask: true });
+    return true;
+  }
+  async function setObservation(d, baseline) {
+    const key = observationKey(d);
+    try {
+      await navigator.locks.request(WATCH_KEY, async () => {
+        const saved = (await chrome.storage.local.get(WATCH_KEY))[WATCH_KEY] || {};
+        if (baseline) saved[key] = {...baseline, at:Date.now()}; else delete saved[key];
+        await chrome.storage.local.set({ [WATCH_KEY]: saved });
+        state.observations = saved;
+      });
+      renderView();
+      scheduleBridgePush("observation");
+      toast(baseline ? "已加入观察，下次报表更新时自动复查" : "已结束手动观察", {kind:"ok"});
+    } catch (_) { toast("观察状态保存失败，请重试", {kind:"err"}); }
+  }
+  function todayCard({d, r}) {
+    const id = esc(d.linkId), observed = r.hasWatch && state.observations[r.baseline.key], dg = diagForDigest(d);
+    const status = r.escalated ? r.escalationLabel : r.pending ? "已有待办" : r.watching ? "继续观察" : d.afterAdjustmentWorse ? "调整后仍在恶化" : r.severe ? "触及亏损线" : r.stable ? "稳定盈利" : core.CAT_MAP[dg.category].short;
+    const history = d.latestRecordDate ? `最近调整 ${esc(d.latestRecordDate)}` : "暂无调整记录";
+    const days = d.dailySeries.slice(-3).filter(day => day.hasRow).map(day => `${esc(day.date)}　${fmtMoney(day.prof)}`).join("　·　");
+    return `<article class="today-card" data-review-link="${id}" data-severe="${r.severe}">
+      <div class="today-cardhead"><h3>${esc(d.title)}</h3><span class="today-status">${esc(status)}</span></div>
+      <div class="today-meta">${esc(d.shops.join("、") || "店铺未提供")} · 链接 ${id} <span class="cpy" data-cpy="${id}" title="复制链接 ID">⧉</span> · ${history}</div>
+      <p><b>入选依据　</b>${esc(dg.reason)}</p>
+      <p class="today-ref"><b>报表参考　</b>${esc(r.reference)}</p>
+      <p><b>建议先查　</b>${esc(r.action)}</p>
+      ${r.habit ? `<p><b>已保存的操盘习惯　</b>${esc(r.habit.text)}</p>` : ""}
+      ${observed ? `<div class="today-meta">观察起点 ${esc(observed.date)} · 本次复查数据截至 ${esc(state.scope.toDate)}</div>` : ""}
+      <details><summary>查看数据依据</summary><p>分类来源　${esc(reviewSource(d))} · 方案　${esc(activePreset().name)}</p>
+      <ul>${r.facts.map(f => `<li>${esc(f)}</li>`).join("")}</ul>
+      ${days ? `<p>最近报表日经营利润　${days}</p>` : ""}<p>扣退成交额 ${fmtMoney(d.totalAmount)} · 推广费 ${fmtMoney(d.totalAd)} · 经营利润 ${fmtMoney(d.totalProfit)}</p>
+      <p>平衡投产按区间扣退成交额 ÷（推广费 + 经营利润）折算。平台实际投产需在投放后台核对。</p></details>
+      <div class="today-actions"><button type="button" class="btn primary" data-ai-act="openDrawer" data-link="${id}">查看趋势与记录</button>
+      <button type="button" class="btn" data-today-action="${r.pending ? "plans" : "add"}">${r.pending ? "查看待办" : "加入待办"}</button>
+      <button type="button" class="btn" data-today-action="${observed && !r.escalated ? "unwatch" : "watch"}">${observed && !r.escalated ? "结束观察" : "继续观察"}</button></div></article>`;
+  }
+  function renderToday(wrap, entries) {
+    const scope = state.scope, hasRows = board.getRows().length > 0;
+    const match = (entry, key) => key === "afterAdjustmentWorse" ? entry.d.afterAdjustmentWorse : entry.r[key];
+    const visible = entries.filter(entry => match(entry, state.todayFilter));
+    const pageSize = 20, pages = Math.max(1, Math.ceil(visible.length / pageSize));
+    state.todayPage = Math.min(Math.max(0, state.todayPage), pages - 1);
+    const buttons = Object.entries(filters).filter(([k]) => k !== "severe" || lossEntries.length || k === state.todayFilter).map(([k,label]) => {
+      const on = k === state.todayFilter;
+      return `<button type="button" data-today-filter="${k}" class="btn${on ? " on" : ""}" aria-pressed="${on}">${label} ${entries.filter(e => match(e,k)).length}</button>`;
+    }).join("");
+    const empty = !hasRows ? "导入利润表或从聚水潭抓取数据后，即可查看需要跟进的链接。" : !scope.toDate ? "当前范围没有可识别的链接与报表日期。" : "当前条件下没有待查看的链接。";
+    const list = visible.slice(state.todayPage * pageSize, (state.todayPage + 1) * pageSize).map(todayCard).join("");
+    const oldScroll = wrap.querySelector(".today-scroll")?.scrollTop || 0;
+    wrap.innerHTML = `<div class="today-scroll"><div class="today-content"><div class="today-head"><div><h2>今日优先查看</h2>
+      <p class="today-scope">${scope.toDate ? `报表 ${esc(scope.fromDate)} 至 ${esc(scope.toDate)} · ` : ""}${esc(activePreset().name)} · ${esc(state.shops.size ? [...state.shops].join("、") : "全部店铺")}</p></div>
+      <div class="today-tools">${pendingDiagnosis() ? '<button class="btn" data-ai-act="loadExtDiag">查看 Agent 诊断</button>' : ""}
+      ${state.extProposals.length ? `<button class="btn" data-ai-act="openProposals">审核建议 ${state.extProposals.length}</button>` : ""}
+      ${entries.length && configuredAi(state.aiCfg) ? `<button class="btn" data-ai-act="${state.running ? "cancelAi" : "runAi"}">${state.running ? "取消分析" : "按我的习惯分析"}</button>` : ""}
+      <button type="button" class="btn" data-today-action="expert">诊断与方案</button></div></div>
+      ${hasRows ? `<div class="today-filterbar">${buttons}</div>` : ""}
+      ${scope.reportDays < scope.windowDays ? `<p class="today-scope">区间内有 ${scope.reportDays} 天报表，累计亏损线按已覆盖的完整周期判断。</p>` : ""}
+      ${scope.incompleteCount ? `<p class="today-scope">${scope.incompleteCount} 条链接缺少有效的扣退成交额、推广费或经营利润，待补齐报表后再判断。</p>` : ""}
+      ${scope.skippedCount ? `<p class="today-scope">当前方案已过滤 ${scope.skippedCount} 条未达纳入条件的链接。</p>` : ""}
+      <div class="today-list">${list || `<div class="ai-empty">${empty}${!hasRows ? '<div><button class="btn primary" type="button" data-today-action="import">导入利润表</button></div>' : ""}</div>`}</div>
+      ${pages > 1 ? `<div class="today-pages"><button class="btn" data-today-page="-1" ${!state.todayPage ? "disabled" : ""}>上一页</button>${state.todayPage + 1} / ${pages}<button class="btn" data-today-page="1" ${state.todayPage + 1 >= pages ? "disabled" : ""}>下一页</button></div>` : ""}</div></div>`;
+    wrap.firstElementChild.scrollTop = oldScroll;
   }
 
   function updateTabBadge() {
     var badge = $("aiBadge");
     if (!badge) return;
-    var cnt = state.extProposals.length + (state.extDiagnosis && state.extDiagnosis.id !== state.seenDiagId ? 1 : 0);
+    var cnt = state.extProposals.length + (pendingDiagnosis() ? 1 : 0);
     badge.textContent = String(cnt);
     badge.style.display = cnt > 0 ? "" : "none";
   }
@@ -408,6 +552,11 @@
     var wrap = $("aiWrap");
     if (!wrap || !state.profile) return;
     recomputeDigests();
+    const entries = reviewRows();
+    state.reviewEntries = entries;
+    updateLossTicker(entries);
+    if (board.getView() === "today") { renderToday(wrap, entries); updateTabBadge(); return; }
+    if (board.getView() !== "ai") return;
 
     var preset = activePreset();
     var days = effectiveDays();
@@ -461,7 +610,7 @@
     }).join("");
 
     var bannersHtml = "";
-    if (state.extDiagnosis && state.extDiagnosis.id && state.extDiagnosis.id !== state.seenDiagId) {
+    if (pendingDiagnosis()) {
       bannersHtml += '<div class="ai-banner info"><span class="btxt">🤖 收到来自 <b>' + esc(state.extDiagnosis.agent || "本地 Agent") + "</b> 的最新分类诊断（" + state.extDiagnosis.items.length + " 个链接 · " + fmtTime(state.extDiagnosis.at) + '）</span>' +
         '<button type="button" class="btn primary" data-ai-act="loadExtDiag">加载查看</button>' +
         '<button type="button" class="btn ghost" data-ai-act="dismissExtDiag">忽略</button></div>';
@@ -471,7 +620,7 @@
         '<button type="button" class="btn primary" data-ai-act="openProposals">审核并确认</button></div>';
     }
     if (res.source === "local" && hasRows && state.digests.length) {
-      bannersHtml += '<div class="ai-banner info"><span class="btxt">当前显示 <b>本地硬标准初筛</b>（已按你的 3天连亏 / 30·100·200 大额亏损 / >30%稳定成交 精确算账）。点击「⚡ 开始 AI 分析」或叫 Codex / WorkBuddy 通过本地接口分析，可结合历史调整记录与个人习惯做深度诊断。</span></div>';
+      bannersHtml += '<div class="ai-banner info"><span class="btxt">当前按「' + esc(preset.name) + '」本地初筛。AI 可结合历史调整和已保存的习惯选择核查方向。</span></div>';
     }
 
     var bucketsHtml =
@@ -496,9 +645,7 @@
         ? ("当前结果：外部 Agent（" + esc(res.agent || "本地 Agent") + " · " + fmtTime(res.at) + "）")
         : "当前结果：本地硬标准初筛";
 
-    var summaryHtml = res.summary
-      ? ('<div class="ai-sumnote"><b>盘面总结：</b>' + esc(res.summary) + "</div>")
-      : "";
+    var summaryHtml = res.source === "local" ? "" : `<div class="ai-sumnote">本次结果覆盖 ${state.digests.filter(d => res.items.has(d.linkId.toLowerCase())).length} 条当前链接 · 严重亏损 ${lossEntries.length} 条</div>`;
 
     var bodyHtml = "";
     if (!hasRows) {
@@ -607,7 +754,7 @@
         '<div class="ai-cinfo">' +
           '<div class="ai-ctop"><span class="ai-cbadge c-' + cat.color + '">' + esc(cat.label) + '</span><span class="ai-urg" title="紧急程度 ' + (dg.urgency || 2) + '/5">' + stars + "</span>" + srcTag + "</div>" +
           '<div class="ai-ctitle" title="' + esc(d.title) + '">' + esc(d.title) + "</div>" +
-          '<div class="ai-cmeta"><span>ID ' + esc(d.linkId) + '<span class="cpy" data-cpy="' + esc(d.linkId) + '" title="复制链接ID">⧉</span></span><span>🏪 ' + esc(d.shop || "—") + "</span><span>1/3/7日盈亏：" + fmtMoney(d.profit1d) + " / " + fmtMoney(d.profit3d) + " / " + fmtMoney(d.profit7d) + "</span></div>" +
+          '<div class="ai-cmeta"><span>ID ' + esc(d.linkId) + '<span class="cpy" data-cpy="' + esc(d.linkId) + '" title="复制链接ID">⧉</span></span><span>🏪 ' + esc(d.shop || "—") + "</span><span>1/3/7日盈亏：" + fmtMoney(d.lastDataDate === state.scope.toDate ? d.profit1d : null) + " / " + fmtMoney(d.covers3d ? d.profit3d : null) + " / " + fmtMoney(d.covers7d ? d.profit7d : null) + "</span></div>" +
         "</div>" +
       "</div>" +
       (flagsHtml ? ('<div class="ai-flags">' + flagsHtml + "</div>") : "") +
@@ -615,7 +762,7 @@
         '<div class="ai-kpi"><span>区间成交</span><b>' + fmtMoney(d.totalAmount) + "</b></div>" +
         '<div class="ai-kpi"><span>区间净利润</span><b class="' + (d.totalProfit >= 0 ? "pos" : "neg") + '">' + fmtMoney(d.totalProfit) + "</b></div>" +
         '<div class="ai-kpi"><span>利润率 · 稳定度</span><b>' + esc(prTxt) + " · " + esc(d.activeDays + "/" + d.windowDays + "天") + "</b></div>" +
-        '<div class="ai-kpi"><span>推广费 · 平衡投产</span><b>' + fmtMoney(d.totalAd) + " · " + (d.roi == null ? "—" : d.roi.toFixed(2)) + "</b></div>" +
+        '<div class="ai-kpi"><span>推广费 · ' + d.windowDays + ' 天平衡投产（盈亏参考）</span><b>' + fmtMoney(d.totalAd) + " · " + (d.roi == null ? "—" : d.roi.toFixed(2)) + "</b></div>" +
       "</div>" +
       '<div class="ai-diag">' +
         '<div class="row"><span class="k">诊断</span><span class="v">' + esc(dg.reason || d.localReason) + "</span></div>" +
@@ -626,7 +773,7 @@
       fbHtml +
       '<div class="ai-acts">' +
         '<button type="button" class="btn" data-ai-act="openDrawer" data-link="' + esc(d.linkId) + '">📈 看趋势/明细</button>' +
-        '<button type="button" class="btn primary" data-ai-act="toPlan" data-link="' + esc(d.linkId) + '">＋ 转为调整计划</button>' +
+        '<button type="button" class="btn primary" data-ai-act="toPlan" data-link="' + esc(d.linkId) + '">' + (d.pendingPlans.length ? "查看待办" : "＋ 加入核查待办") + '</button>' +
         '<button type="button" class="btn ghost" data-ai-act="toggleFb" data-link="' + esc(d.linkId) + '">👎 判得不对</button>' +
         '<span style="margin-left:auto;font-size:var(--fs-xs);color:var(--text3)" title="活跃成交天数与单日成交集中度">' + esc(stableTxt) + "</span>" +
       "</div>" +
@@ -640,7 +787,7 @@
     var cfgR = await send("ai:getCfg");
     if (cfgR && cfgR.ok) state.aiCfg = cfgR.cfg;
     var cfg = state.aiCfg || {};
-    if (!cfg.baseUrl || !cfg.model || (!cfg.hasKey && cfg.provider !== "ollama" && !/^https?:\/\/(127\.0\.0\.1|localhost)/i.test(cfg.baseUrl || ""))) {
+    if (!configuredAi(cfg)) {
       toast("请先完成「AI 设置」（填写接口地址、模型名和 API Key）", "warn");
       openAiCfgModal();
       return;
@@ -649,7 +796,8 @@
     if (!permOk) { toast("未授予访问该 AI 接口域名的权限", "err"); return; }
 
     var token = ++state.runToken;
-    var stale = function () { return token !== state.runToken; };
+    const inputKey = currentCacheKey();
+    var stale = function () { return token !== state.runToken || inputKey !== currentCacheKey(); };
     var runId = "ai_" + Date.now();
     state.running = true;
     state.runId = runId;
@@ -664,7 +812,6 @@
 
     board.progress.start("AI 正在分析 0/" + batches.length + " 批…");
     var allItems = new Map();
-    var summaries = [];
     var doneBatches = 0;
     var failedBatches = 0;
     var lastErr = "";
@@ -692,9 +839,9 @@
             if (!resp || !resp.ok) throw new Error((resp && resp.msg) || "AI 调用失败");
             var parsed = core.extractJson(resp.content);
             var norm = core.normalizeDiagnosisItems(parsed);
-            if (norm.summary) summaries.push(norm.summary);
             norm.items.forEach(function (it) {
-              allItems.set(String(it.linkId).toLowerCase(), it);
+              const id = it.linkId.toLowerCase();
+              if (chunk.some(d => d.linkId.toLowerCase() === id)) allItems.set(id, it);
             });
           }).catch(function (e) {
             if (stale()) return;
@@ -723,7 +870,6 @@
         agent: cfg.model || "AI",
         at: Date.now(),
         presetId: preset.id,
-        summary: summaries.slice(0, 2).join(" "),
         items: allItems
       };
       await saveResultToCache(state.activeResult);
@@ -791,7 +937,7 @@
 
     /* 原地修正卡片分类 */
     if (!state.activeResult) {
-      state.activeResult = { source: "local", agent: "本地初筛", at: Date.now(), presetId: activePreset().id, summary: "", items: new Map() };
+      state.activeResult = { source: "local", agent: "本地初筛", at: Date.now(), presetId: activePreset().id, items: new Map() };
     }
     var updated = Object.assign({}, dg, {
       linkId: d.linkId,
@@ -818,20 +964,8 @@
     var d = state.digestMap.get(String(linkId).toLowerCase());
     if (!d) return;
     var dg = diagForDigest(d);
-    var sp = board.splitShop ? board.splitShop(d.shop || "") : { platform: "", shop: d.shop || "" };
-    var sug = dg.suggestedPlan || {};
-    var pre = {
-      platform: sp.platform || "",
-      shop: sp.shop || d.shop || "",
-      linkId: d.linkId,
-      title: d.title || "",
-      plan: sug.plan || "",
-      item: sug.item || "",
-      before: sug.before || "",
-      after: sug.after || "",
-      reason: sug.reason || dg.reason || d.localReason || "",
-      next: sug.next || dg.action || d.localAction || ""
-    };
+    if (d.pendingPlans.length) { board.openPlans(); return; }
+    var pre = Object.assign(reviewTask(d, reviews.get(d.linkId.toLowerCase())), {reviewTask:true});
     /* 记下建议快照：等用户保存计划后自动对比是否改过方案，实现无感学习 */
     state.pendingPlanTrack = {
       linkId: d.linkId,
@@ -849,7 +983,7 @@
 
   async function onBoardPlanAdded(plan) {
     var tr = state.pendingPlanTrack;
-    if (!tr || !plan) return;
+    if (!tr || !plan?.reviewTask) return;
     if (Date.now() - tr.at > 10 * 60 * 1000) { state.pendingPlanTrack = null; return; }
     if (String(plan.linkId || "").trim().toLowerCase() !== String(tr.linkId || "").trim().toLowerCase()) return;
     state.pendingPlanTrack = null;
@@ -1141,7 +1275,7 @@
               return '<div class="aim-item"><div class="it-main">' + txt + '<div class="it-meta">' + fmtTime(f.at) + " · " + esc(f.shop || "") + " " + esc(f.title || "") + "</div></div>" +
                 '<button type="button" class="btn ghost" data-fb-del="' + esc(f.id) + '" style="padding:3px 8px;font-size:var(--fs-xs)">删</button></div>';
             }).join("") + "</div>"
-          : '<div style="padding:26px;text-align:center;color:var(--text3)">暂无纠偏日志。看到诊断卡片判得不准时点「👎 判得不对」，或者点「＋ 转为调整计划」修改 AI 建议后保存，都会自动记录在这里。</div>';
+          : '<div style="padding:26px;text-align:center;color:var(--text3)">在诊断卡片上点「👎 判得不对」，或在「＋ 加入核查待办」中修改并保存草案，可在这里回顾。</div>';
       } else {
         var s = st.summary;
         var rowsHtml = (st.topActions || []).length
@@ -1302,7 +1436,13 @@
     }
 
     /* 4. 调整计划提议 */
-    var plans = Array.isArray(prop.planSuggestions) ? prop.planSuggestions : [];
+    const proposedIds = new Set((Array.isArray(prop.planSuggestions) ? prop.planSuggestions : [])
+      .map(p => String(p?.linkId || "").trim().toLowerCase()).filter(Boolean));
+    const planScope = currentCacheKey();
+    var plans = [...proposedIds].map(id => {
+      const d = state.digestMap.get(id), r = reviews.get(id);
+      return d && r && !r.pending && (!prop.scopeKey || prop.scopeKey === planScope) ? reviewTask(d, r) : null;
+    }).filter(Boolean);
     if (plans.length) {
       var pRows = plans.map(function (pl, idx) {
         return '<label class="aim-item" style="cursor:pointer"><input type="checkbox" data-prop-plan="' + idx + '" checked>' +
@@ -1313,19 +1453,24 @@
       sections += '<div class="aim-sec"><h4>🗓 建议加入「调整计划」清单（共 ' + plans.length + ' 条）</h4>' + pRows + "</div>";
     }
 
+    const hasRuleItems = sections.includes("data-prop-key=");
+    if (proposedIds.size > plans.length) sections += `<p class="mhint">${proposedIds.size - plans.length} 个链接已在待办中或不属于当前报表范围。</p>`;
     if (!sections) {
       sections = '<div style="padding:20px;text-align:center;color:var(--text3)">这份建议单里没有具体变更项。</div>';
     }
 
     body.innerHTML =
-      '<div style="font-size:var(--fs-sm);color:var(--text2);line-height:1.6">来源：<b>' + esc(prop.agent || "AI") + "</b> · " + esc(prop.title || "") +
-        (prop.note ? ('<div style="margin-top:4px;color:var(--text)">' + esc(prop.note) + "</div>") : "") + "</div>" +
+      '<div style="font-size:var(--fs-sm);color:var(--text2);line-height:1.6">来源：<b>' + esc(prop.agent || "AI") + "</b> · " + esc(hasRuleItems ? prop.title || "规则修改建议" : "链接核查待办") +
+        (hasRuleItems && prop.note ? ('<div style="margin-top:4px;color:var(--text)">' + esc(prop.note) + "</div>") : "") + "</div>" +
       sections;
 
     foot.innerHTML =
       '<span class="mhint">只有勾选的条目会被写入，未勾选的保持原样</span>' +
       '<button type="button" class="btn ghost" id="propDismiss">全部忽略</button>' +
       '<button type="button" class="btn primary" id="propApply">同意并应用所选</button>';
+    const updateApply = () => { $("propApply").disabled = !body.querySelector("input:checked"); };
+    body.onchange = updateApply;
+    updateApply();
 
     $("propDismiss").onclick = async function () {
       if (!prop._localOnly) {
@@ -1338,37 +1483,22 @@
     };
 
     $("propApply").onclick = async function () {
+      if (plans.length && planScope !== currentCacheKey()) return openProposalReviewModal([prop]);
       var selKeys = new Set();
       body.querySelectorAll("[data-prop-key]").forEach(function (cb) { if (cb.checked) selKeys.add(cb.dataset.propKey); });
-      if (prop.ruleUpdates && selKeys.size) {
-        state.profile = core.applyRuleUpdates(state.profile, prop.ruleUpdates, selKeys);
-        /* 标记近期未消化的反馈为已吸收 */
-        (state.profile.feedback || []).forEach(function (f) { f.resolved = true; });
-        await saveProfile(true);
-      }
       var addedPlans = 0;
       body.querySelectorAll("[data-prop-plan]").forEach(function (cb) {
         if (!cb.checked) return;
         var pl = plans[Number(cb.dataset.propPlan)];
         if (!pl || !pl.linkId) return;
-        var d = state.digestMap.get(String(pl.linkId).toLowerCase());
-        var sp = board.splitShop ? board.splitShop(pl.shop || (d && d.shop) || "") : { platform: "", shop: pl.shop || "" };
-        board.addPlanDirect({
-          platform: pl.platform || sp.platform || "PDD",
-          shop: sp.shop || pl.shop || "",
-          linkId: String(pl.linkId).trim(),
-          title: pl.title || (d && d.title) || "",
-          plan: pl.plan || "",
-          item: pl.item || "",
-          before: pl.before || "",
-          after: pl.after || "",
-          reason: pl.reason || "",
-          next: pl.next || "",
-          concl: "待观察",
-          gstat: "进行中"
-        }, { src: "ai" });
-        addedPlans++;
+        const id = pl.linkId.toLowerCase(), d = state.digestMap.get(id);
+        if (d && addReviewTask(d, reviews.get(id))) addedPlans++;
       });
+      if (prop.ruleUpdates && selKeys.size) {
+        state.profile = core.applyRuleUpdates(state.profile, prop.ruleUpdates, selKeys);
+        (state.profile.feedback || []).forEach(function (f) { f.resolved = true; });
+        await saveProfile(true);
+      }
       if (!prop._localOnly) {
         await send("bridge:ack", { payload: { id: prop.id, status: "applied" } });
         state.extProposals = state.extProposals.filter(function (x) { return x.id !== prop.id; });
@@ -1388,6 +1518,7 @@
     var foot = m.querySelector(".mfoot");
     var preset = activePreset();
     var take = state.digests.slice(0, 60);
+    const packKey = currentCacheKey(), packIds = new Set(take.map(d => d.linkId.toLowerCase()));
     var req = core.buildBatchPrompt(take, {
       preset: preset,
       habits: state.profile.habits,
@@ -1404,7 +1535,7 @@
         '<div><button type="button" class="btn primary" id="aiPackCopy">一键复制全部内容</button></div>' +
       "</div>" +
       '<div class="aim-sec"><h4>第 2 步（可选）：把 AI 回复的 JSON 粘贴到这里，自动渲染成 6 桶诊断卡片</h4>' +
-        '<textarea class="aim-code" id="aiPackIn" placeholder=\'把 AI 回复粘贴在这里（含 {"summary":...,"items":[...]}）\'></textarea>' +
+        '<textarea class="aim-code" id="aiPackIn" placeholder=\'把 AI 回复粘贴在这里（含 {"items":[...]}）\'></textarea>' +
       "</div>";
 
     foot.innerHTML =
@@ -1430,13 +1561,14 @@
         var norm = core.normalizeDiagnosisItems(parsed);
         if (!norm.items.length) throw new Error("没有识别到有效诊断条目（需要含 linkId）");
         var map = new Map();
-        norm.items.forEach(function (it) { map.set(String(it.linkId).toLowerCase(), it); });
+        if (packKey !== currentCacheKey()) throw new Error("报表或方案已变化，请重新打开并复制分析包");
+        norm.items.forEach(function (it) { const id = it.linkId.toLowerCase(); if (packIds.has(id)) map.set(id, it); });
+        if (!map.size) throw new Error("这份分析包没有匹配的链接");
         state.activeResult = {
           source: "builtin_ai",
           agent: "手动导入的 AI 回复",
           at: Date.now(),
           presetId: preset.id,
-          summary: norm.summary,
           items: map
         };
         await saveResultToCache(state.activeResult);
@@ -1464,7 +1596,7 @@
     var agentPrompt =
       "请读取我本机投放利润看板接口 " + (c.url || "http://127.0.0.1:3847") + "/api/snapshot" +
       "（里面有每个链接的精确盈亏/连亏天数/稳定度指标、我的分析预设、个人操盘习惯本、纠偏记录与历史调整记录）。" +
-      "请按我的标准帮我分析全部链接并给出具体调整建议，完成后通过 POST " + (c.url || "http://127.0.0.1:3847") + "/api/diagnosis 把诊断卡片推回看板，并在对话里给我一份简明汇总。";
+      "请按已保存的方案和习惯分类，从每条链接的 review.evidenceKeys 选证据，附核查方向 focus 和适用的 habitId。平衡投产仅作区间盈亏参考。原样附上快照的 scopeKey，通过 POST " + (c.url || "http://127.0.0.1:3847") + "/api/diagnosis 推回诊断，看板将自动匹配。";
 
     var statusTxt = state.bridgeOnline
       ? ("在线 · 已同步 " + (state.bridgeHealth ? (state.bridgeHealth.linkCount + " 个链接 / " + state.bridgeHealth.rowCount + " 行") : ""))
@@ -1585,7 +1717,9 @@
       scope: state.scope,
       headers: board.getHeaders() || [],
       rows: board.getRows() || [],
-      digests: state.digests || [],
+      scopeKey: currentCacheKey(),
+      digests: reviewRows().map(({d, r}) => ({ ...d, review: { attention:r.attention, severe:r.severe, watching:r.watching,
+        pending:r.pending, escalated:r.escalated, stable:r.stable, unhandled:r.unhandled, evidenceKeys:r.evidenceKeys } })),
       activePreset: activePreset(),
       aiProfile: state.profile,
       actionStats: state.actionStats,
@@ -1624,6 +1758,7 @@
         state.extDiagnosis = gotDiag;
         changed = true;
       }
+      if (gotDiag.scopeKey === currentCacheKey() && gotDiag.id !== state.seenDiagId && state.digests.length) loadExternalDiagnosis(true);
     }
     var oldIds = state.extProposals.map(function (p) { return p.id; }).join(",");
     var newIds = gotProps.map(function (p) { return p.id; }).join(",");
@@ -1633,7 +1768,7 @@
     }
 
     updateTabBadge();
-    if (changed && board && board.getView() === "ai") renderView();
+    if (changed && board && ["ai", "today"].includes(board.getView())) renderView();
     else updateBridgeDot();
 
     return {
@@ -1647,26 +1782,29 @@
     if (dot) dot.classList.toggle("on", !!state.bridgeOnline);
   }
 
-  function loadExternalDiagnosis() {
+  function loadExternalDiagnosis(automatic) {
     var ext = state.extDiagnosis;
     if (!ext || !Array.isArray(ext.items)) return;
+    if ((ext.scopeKey && ext.scopeKey !== currentCacheKey()) || (!ext.scopeKey && ext.at && ext.at < board.getTableMeta()?.at)) return toast("这份诊断对应旧报表或其他分析范围，请用当前报表重新分析", {kind:"warn"});
     var map = new Map();
-    ext.items.forEach(function (it) {
-      if (it && it.linkId) map.set(String(it.linkId).toLowerCase(), it);
+    if (ext.presetId && ext.presetId !== activePreset().id) return toast("请切换到这份诊断使用的分析方案后再加载", {kind:"warn"});
+    core.normalizeDiagnosisItems(ext).items.forEach(function (it) {
+      const id = it.linkId.toLowerCase();
+      if (state.digestMap.has(id)) map.set(id, it);
     });
+    if (!map.size) return toast("当前报表范围没有匹配的诊断链接", {kind:"warn"});
     state.activeResult = {
       source: "external_agent",
       agent: ext.agent || "本地 Agent",
       at: ext.at || Date.now(),
       presetId: ext.presetId || activePreset().id,
-      summary: ext.summary || "",
       items: map
     };
     state.seenDiagId = ext.id;
     storageSet({ [SEEN_EXT_KEY]: state.seenDiagId });
     saveResultToCache(state.activeResult);
     renderView();
-    toast("已加载来自「" + (ext.agent || "本地 Agent") + "」的 " + map.size + " 条诊断卡片", "ok");
+    if (!automatic) toast("已加载来自「" + (ext.agent || "本地 Agent") + "」的 " + map.size + " 条诊断卡片", "ok");
   }
 
   /* ---------------- 事件绑定 ---------------- */
@@ -1674,7 +1812,48 @@
     var wrap = $("aiWrap");
     if (!wrap) return;
 
+    $("lossCount").onclick = () => {
+      state.todayFilter = "severe"; state.todayPage = 0; board.switchView("today");
+      wrap.firstElementChild.scrollTop = 0;
+    };
+    $("lossStory").onclick = () => { if ($("lossStory").dataset.link) board.openLink($("lossStory").dataset.link); };
+    $("lossPause").onclick = () => {
+      lossPaused = !lossPaused;
+      $("lossPause").textContent = lossPaused ? "继续轮播" : "暂停轮播";
+      $("lossPause").setAttribute("aria-pressed", String(lossPaused));
+    };
+    setInterval(() => {
+      if (lossEntries.length < 2 || lossPaused || document.hidden || $("lossTicker").matches(":hover, :focus-within")) return;
+      lossIndex = (lossIndex + 1) % lossEntries.length; paintLossStory();
+    }, 6500);
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes[WATCH_KEY]) {
+        state.observations = changes[WATCH_KEY].newValue || {}; renderView();
+      }
+    });
+
     wrap.addEventListener("click", function (e) {
+      const filter = e.target.closest("[data-today-filter]"), page = e.target.closest("[data-today-page]");
+      if (filter || page) {
+        if (filter) { state.todayFilter = filter.dataset.todayFilter; state.todayPage = 0; }
+        else state.todayPage += Number(page.dataset.todayPage);
+        renderToday(wrap, state.reviewEntries); wrap.firstElementChild.scrollTop = 0;
+        if (filter) wrap.querySelector(`[data-today-filter="${state.todayFilter}"]`)?.focus({preventScroll:true});
+        return;
+      }
+      const button = e.target.closest("[data-today-action]");
+      if (button) {
+        const action = button.dataset.todayAction;
+        if (action === "expert") { board.switchView("ai"); return; }
+        if (action === "import") { $("btnImport").click(); return; }
+        if (action === "plans") { board.openPlans(); return; }
+        const id = button.closest("[data-review-link]").dataset.reviewLink.toLowerCase();
+        const d = state.digestMap.get(id), r = reviews.get(id);
+        if (!d || !r) return;
+        if (action === "add" && addReviewTask(d,r)) toast("已加入核查待办", {kind:"ok"});
+        if (action === "watch" || action === "unwatch") setObservation(d, action === "watch" ? r.baseline : null);
+        return;
+      }
       var img = e.target.closest("[data-ai-img]");
       if (img) { board.showLightbox(img.dataset.aiImg); return; }
 
@@ -1682,7 +1861,7 @@
       if (bkt) { state.bucket = bkt.dataset.aiBkt; renderView(); return; }
 
       var db = e.target.closest("[data-ai-days]");
-      if (db) { state.daysOverride = Number(db.dataset.aiDays); renderView(); return; }
+      if (db) { state.daysOverride = Number(db.dataset.aiDays); renderView(); scheduleBridgePush("scope"); return; }
 
       var shopBtn = e.target.closest("#aiShopBtn");
       if (shopBtn) {
@@ -1700,7 +1879,7 @@
           items: items,
           sel: state.shops,
           anchor: "#aiShopBtn",
-          onOk: function (sel) { state.shops = sel; renderView(); }
+          onOk: function (sel) { state.shops = sel; renderView(); scheduleBridgePush("scope"); }
         });
         return;
       }
@@ -1794,14 +1973,15 @@
 
     /* 响应主页面视图切换 & 数据变更 */
     window.addEventListener("board:view", function (e) {
-      if (e && e.detail && e.detail.view === "ai") {
+      if (e && e.detail && ["ai", "today"].includes(e.detail.view)) {
         renderView();
         pollBridge(false);
       }
     });
     window.addEventListener("board:data-changed", function (e) {
       var reason = (e && e.detail && e.detail.reason) || "";
-      if (board.getView() === "ai") renderView();
+      state.revision++;
+      renderView();
       if (reason !== "table-restore") scheduleBridgePush(reason);
       else setTimeout(function () { scheduleBridgePush("restore"); }, 1200);
     });
@@ -1828,6 +2008,9 @@
     if (brR && brR.ok) state.bridgeCfg = brR.cfg;
 
     bindEvents();
+    $("tabToday").classList.remove("hidden");
+    if (board.getView() === "detail") board.switchView("today"); else renderView();
+    if (board.getRows().length) scheduleBridgePush("restore");
 
     /* 初次探测本地 Bridge 状态；如开启自动轮询则温和巡检 */
     setTimeout(function () { pollBridge(false); }, 1500);

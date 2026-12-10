@@ -14,7 +14,7 @@ const path = require("path");
 const readline = require("readline");
 
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, "data"));
-const VALID_CATS = new Set(["stop", "adjust", "minor", "watch", "scale", "ignore"]);
+const { normalizeDiagnosisItems, normalizePlanSuggestions } = require("../extension/ai-core.js");
 
 const FILES = {
   snapshot: path.join(DATA_DIR, "snapshot.json"),
@@ -84,32 +84,20 @@ const TOOLS = [
       properties: {
         agent: { type: "string", description: "来源名称，如 Codex / WorkBuddy" },
         presetId: { type: "string", description: "本次参考的预设方案 ID" },
-        summary: { type: "string", description: "本次整体盘面总结（2~4 句话）" },
+        scopeKey: { type: "string", description: "原样返回 get_board_snapshot 的 scopeKey，看板据此匹配当前报表和方案" },
         items: {
           type: "array",
           description: "逐链接诊断列表",
           items: {
             type: "object",
-            required: ["linkId", "category", "reason", "action"],
+            required: ["linkId", "category"],
             properties: {
               linkId: { type: "string" },
               category: { type: "string", enum: ["stop", "adjust", "minor", "watch", "scale", "ignore"] },
               urgency: { type: "number", description: "紧急度 1~5，5最紧急" },
-              reason: { type: "string", description: "结合数据和历史调整记录的判断依据" },
-              action: { type: "string", description: "建议执行的具体动作" },
-              risk: { type: "string", description: "可选：注意事项或风险提示" },
-              suggestedPlan: {
-                type: "object",
-                description: "可选：用于一键预填「调整计划」的结构化建议",
-                properties: {
-                  plan: { type: "string" },
-                  item: { type: "string" },
-                  before: { type: "string" },
-                  after: { type: "string" },
-                  reason: { type: "string" },
-                  next: { type: "string" }
-                }
-              }
+              evidenceKeys: { type: "array", items: { type: "string" }, description: "从该链接 review.evidenceKeys 中选择支撑判断的报表证据" },
+              focus: { type: "string", enum: ["sales_ad", "adjustment", "stability", "observe"] },
+              habitId: { type: "string", description: "实际影响判断的已有习惯 ID，无匹配时留空" }
             }
           }
         }
@@ -141,7 +129,7 @@ const TOOLS = [
   },
   {
     name: "push_plan_suggestions",
-    description: "将建议执行的投放调整动作推送回看板待确认队列，由用户在看板内一键审核加入「调整计划」。",
+    description: "将需要跟进的链接推回看板。看板按当前报表生成核查待办，用户可批量加入清单。",
     inputSchema: {
       type: "object",
       required: ["planSuggestions"],
@@ -149,22 +137,14 @@ const TOOLS = [
         agent: { type: "string" },
         title: { type: "string" },
         note: { type: "string" },
+        scopeKey: { type: "string", description: "原样返回本次分析快照的 scopeKey" },
         planSuggestions: {
           type: "array",
           items: {
             type: "object",
             required: ["linkId"],
             properties: {
-              linkId: { type: "string" },
-              platform: { type: "string" },
-              shop: { type: "string" },
-              title: { type: "string" },
-              plan: { type: "string" },
-              item: { type: "string" },
-              before: { type: "string" },
-              after: { type: "string" },
-              reason: { type: "string" },
-              next: { type: "string" }
+              linkId: { type: "string" }
             }
           }
         }
@@ -214,19 +194,8 @@ function callTool(name, args) {
   }
   if (name === "push_diagnosis") {
     if (!Array.isArray(args.items) || !args.items.length) return { error: "items 不能为空" };
-    const items = args.items.map((it) => {
-      if (!it || !it.linkId) return null;
-      const cat = VALID_CATS.has(String(it.category || "").toLowerCase()) ? String(it.category).toLowerCase() : "watch";
-      return {
-        linkId: String(it.linkId).trim(),
-        category: cat,
-        urgency: Math.max(1, Math.min(5, Number(it.urgency) || 3)),
-        reason: String(it.reason || "").trim(),
-        action: String(it.action || "").trim(),
-        risk: String(it.risk || "").trim(),
-        suggestedPlan: it.suggestedPlan || undefined
-      };
-    }).filter(Boolean);
+    const { items } = normalizeDiagnosisItems(args);
+    if (!items.length) return { error: "请提供有效的链接 ID" };
     const now = Date.now();
     const record = {
       id: "diag_" + now + "_" + Math.random().toString(36).slice(2, 6),
@@ -235,6 +204,7 @@ function callTool(name, args) {
       source: "external_agent",
       agent: String(args.agent || "MCP Agent").trim(),
       presetId: String(args.presetId || "").trim(),
+      scopeKey: String(args.scopeKey || ""),
       summary: String(args.summary || "").trim(),
       items
     };
@@ -243,6 +213,8 @@ function callTool(name, args) {
   }
   if (name === "push_rule_proposals" || name === "push_plan_suggestions") {
     const now = Date.now();
+    const planSuggestions = name === "push_plan_suggestions" ? normalizePlanSuggestions(args.planSuggestions) : [];
+    if (name === "push_plan_suggestions" && !planSuggestions.length) return { error: "请提供有效的链接 ID" };
     const prop = {
       id: "prop_" + now + "_" + Math.random().toString(36).slice(2, 6),
       at: now,
@@ -252,7 +224,8 @@ function callTool(name, args) {
       title: String(args.title || (name === "push_rule_proposals" ? "规则与操盘习惯优化建议" : "待确认调整计划提议")).trim(),
       note: String(args.note || "").trim(),
       ruleUpdates: name === "push_rule_proposals" ? (args.ruleUpdates || null) : null,
-      planSuggestions: name === "push_plan_suggestions" ? (Array.isArray(args.planSuggestions) ? args.planSuggestions : []) : []
+      scopeKey: String(args.scopeKey || ""),
+      planSuggestions
     };
     const old = readJson(FILES.proposals, []);
     writeJson(FILES.proposals, [prop].concat(Array.isArray(old) ? old : []).slice(0, 30));
