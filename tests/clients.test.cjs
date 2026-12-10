@@ -7,7 +7,8 @@ const http = require("node:http");
 const readline = require("node:readline");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
-const { CLIENTS, connection, workBuddyConfig, dshConfig, dshPatch } = require("../bridge/clients.js");
+const { CLIENTS, connection, workBuddyConfig, dshConfig, dshPatch, setupClients } = require("../bridge/clients.js");
+const { registeredBridgeNode } = require("../bridge/windows.js");
 
 test("重复安装保留其他工具、注释和用户停用的连接", () => {
   const wb = connection("workbuddy");
@@ -76,4 +77,28 @@ test("三个正式入口识别客户端，在空参数首调时取数，并按�
       assert.deepEqual(sent.at(-1), { agent: label, analysisId: "batch-a", items });
     } finally { child.stdin.end(); await exited; }
   }
+});
+
+test("豆包填写单使用客户端的 node，唤起看板时仍匹配安装用的 Node", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adledger-install-"));
+  t.after(() => {
+    for (const name of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, name));
+    fs.rmdirSync(dir);
+  });
+  const installedNode = path.resolve("Program Files", "nodejs", "node.exe");
+  const directory = path.dirname(require.resolve("../bridge/mcp.js"));
+  assert.equal(connection("doubao", directory, installedNode).command, "node");
+  setupClients(dir, { home: dir, dshHome: path.join(dir, ".dsh"), directory });
+  const fields = fs.readFileSync(path.join(dir, "豆包工作连接.txt"), "utf8").split(/\r?\n/);
+  assert.equal(fields[fields.indexOf("运行命令") + 1], "node");
+  assert.equal(fields[fields.indexOf("参数（单独一项）") + 1], path.join(directory, "doubao.js"));
+
+  assert.equal(registeredBridgeNode(dir), process.execPath);
+  const saveEntry = script => fs.writeFileSync(path.join(dir, "mcp.json"), JSON.stringify({
+    mcpServers: { ledger_board: { command: installedNode, args: [script] } }
+  }));
+  saveEntry(path.join(directory, "mcp.js"));
+  assert.equal(registeredBridgeNode(dir), installedNode);
+  saveEntry(path.join(dir, "unrelated.js"));
+  assert.equal(registeredBridgeNode(dir), process.execPath);
 });

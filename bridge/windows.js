@@ -9,13 +9,23 @@ const startupLink = "$link = Join-Path ([Environment]::GetFolderPath('Startup'))
 const nodePath = process.execPath;
 const launcher = path.join(__dirname, "launch.vbs");
 
-function powershell(script) {
+function powershell(script, registeredNode = nodePath) {
   return execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'\n" + startupLink + script], {
-    env:{...process.env, ADLEDGER_NODE:nodePath, ADLEDGER_LAUNCHER:launcher}, encoding:"utf8", windowsHide:true, timeout:12000
+    env:{...process.env, ADLEDGER_NODE:registeredNode, ADLEDGER_LAUNCHER:launcher}, encoding:"utf8", windowsHide:true, timeout:12000
   }).trim();
 }
 
-function wakeInstalledBridge() {
+function registeredBridgeNode(directory = configDir) {
+  // 桌面客户端可以自带 Node。启动项要按连接包安装时登记的程序和脚本一起核对。
+  try {
+    const entry = JSON.parse(fs.readFileSync(path.join(directory, "mcp.json"), "utf8")).mcpServers?.ledger_board;
+    if (entry?.args?.length === 1 && entry.args[0] === path.join(__dirname, "mcp.js") &&
+        typeof entry.command === "string" && path.isAbsolute(entry.command)) return entry.command;
+  } catch { /* 较早的安装可能没有登记文件。 */ }
+  return nodePath;
+}
+
+function wakeInstalledBridge(registeredNode = registeredBridgeNode()) {
   // 由桌面 Shell 启动已注册的入口，连接程序的生命周期独立于当前 Agent。
   return powershell(`if (Test-Path -LiteralPath $link) {
     $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
@@ -23,7 +33,7 @@ function wakeInstalledBridge() {
       (New-Object -ComObject Shell.Application).ShellExecute($link, '', '', 'open', 0)
       'started'
     }
-  }`) === "started";
+  }`, registeredNode) === "started";
 }
 
 function setupCodex(mcp) {
@@ -68,7 +78,7 @@ async function setup() {
     $s.Description = 'AdLedger local report service'
     $s.Save()`);
   if(!online) {
-    wakeInstalledBridge();
+    wakeInstalledBridge(nodePath);
     let ready=false;
     for(let i=0;i<25 && !ready;i++){await delay(300);ready=await check();}
     if(!ready)throw Error("登录启动项已创建，但服务尚未就绪。请用「启动本地AI接口.bat」查看启动信息。");
@@ -83,4 +93,4 @@ async function setup() {
 }
 
 if (require.main === module) setup().catch(e=>{console.error(e.message);process.exitCode=1;});
-module.exports = { wakeInstalledBridge };
+module.exports = { wakeInstalledBridge, registeredBridgeNode };

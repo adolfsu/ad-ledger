@@ -10,7 +10,8 @@ const SERVER_NAME = "ledger_board";
 
 function connection(client, directory = __dirname, node = process.execPath) {
   if (!Object.hasOwn(CLIENTS, client)) throw Error("未知的看板客户端");
-  if (client === "doubao") return { command: node, args: [path.join(directory, "doubao.js")] };
+  // 豆包会按空格拆分运行命令；其本地 STDIO 环境已提供 node。
+  if (client === "doubao") return { command: "node", args: [path.join(directory, "doubao.js")] };
   return { command: node, args: [path.join(directory, "mcp.js"), "--client=" + client] };
 }
 
@@ -82,9 +83,9 @@ function setupClients(configDir, { home = os.homedir(), dshHome = process.env.DS
   const dsh = dshPatch(connection("dsh", directory));
   const doubao = connection("doubao", directory);
   const doubaoFile = path.join(configDir, "豆包工作连接.txt");
-  fs.writeFileSync(doubaoFile, ["豆包工作 → 插件·技能·伙伴 → 插件 → 添加 → 新建自定义连接器", "",
+  fs.writeFileSync(doubaoFile, ["豆包工作 → 插件·技能·连接器 → 连接器 → 投放链接分析 → 编辑。首次使用时点「添加」。", "",
     "服务器名称", "投放链接分析", "传输类型", "STDIO", "运行命令", doubao.command, "参数（单独一项）", doubao.args[0],
-    "环境变量", "留空", "", "保存后在新工作任务中选择「本地电脑」，发送「分析投放链接」。如需指定插件，在输入框输入 @ 并选择「投放链接分析」。"].join("\r\n") + "\r\n", "utf8");
+    "环境变量", "留空", "", "保存。已有连接显示「运行失败」时，点「重新启动」。在新工作任务中选择「本地电脑」，发送「分析投放链接」。"].join("\r\n") + "\r\n", "utf8");
   fs.writeFileSync(path.join(configDir, "workbuddy-mcp.json"), JSON.stringify({ mcpServers: { [SERVER_NAME]: wb } }, null, 2) + "\n");
   fs.writeFileSync(path.join(configDir, "dsh-ledger.patch.yml"), JSON.stringify([dsh], null, 2) + "\n");
   const result = [];

@@ -16,12 +16,12 @@
 | 客户端 | 首次接入 |
 | --- | --- |
 | WorkBuddy | 连接包将 `ledger_board` 加入 `~/.workbuddy/mcp.json`。打开「专家·技能·连接器 → 连接器 → 自定义连接器」，在 `ledger_board` 下点一次「信任」，确认已启用，再新建任务。若列表里还没有它，从「关于 → 退出 WorkBuddy」完全退出并重开。如使用其他配置目录，可在「添加 MCP」中使用 `%LOCALAPPDATA%\AdLedgerAgent\workbuddy-mcp.json` 的内容。[官方入口](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Connector) |
-| 豆包工作 | 在豆包工作客户端打开「插件·技能·伙伴 → 插件 → 添加 → 新建自定义连接器」，名称填「投放链接分析」，选 `STDIO`。从 `%LOCALAPPDATA%\AdLedgerAgent\豆包工作连接.txt` 复制运行命令和一个脚本参数，环境变量留空，保存。在「新工作任务」选「本地电脑」。也可以在任务里输入 `@` 选中「投放链接分析」。[官方说明](https://www.doubao.com/work/docs/zh-cn/articles/705018132598.md) |
+| 豆包工作 | 打开「插件·技能·连接器 → 连接器」，添加或编辑「投放链接分析」，选 `STDIO`。运行命令填 `node`，参数单独填 `%LOCALAPPDATA%\AdLedgerAgent\豆包工作连接.txt` 中的 `doubao.js` 路径，环境变量留空。保存后如果仍显示「运行失败」，点「重新启动」。在「新工作任务」选「本地电脑」。[官方说明](https://www.doubao.com/work/docs/zh-cn/articles/705018132598.md) |
 | DeepSeek Harness | 连接包在现有 DSH 用户目录的 `cordis.patch.yml` 添加看板工具。重新打开 DSH，用已配置模型的会话发起任务。自定义部署也可用 `--patch` 加载生成的 `dsh-ledger.patch.yml`。[官方配置说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/mcp-memory.zh.md) |
 
 以上三个入口会标记发起分析的客户端。同一报表和规则已有完整报告时会返回这份结果。想让当前 Agent 重做时，发送“重新分析投放链接”。
 
-v3.11.0 使用模拟利润表完成了 DeepSeek Harness 桌面任务到插件报告的验证。WorkBuddy 桌面已识别工具，首次信任后的任务回传仍待验证。豆包工作已完成连接程序到插件的回传测试，桌面工作任务仍待验证。
+WorkBuddy 和 DeepSeek Harness 已通过桌面任务回传验证。豆包工作已完成连接程序到插件的回传测试，桌面工作任务仍待验证。
 
 连接程序使用所在目录的 `bridge/data/` 保存已同步的报表。服务暂时离线时，浏览器保留最近一次待传报表，恢复后补传。浏览器完全退出期间，Agent 可使用最后一次已同步的报表，工具会给出其名称、统计区间和同步时间。若要取消登录启动，可在 `shell:startup` 中移除 `AdLedger Agent.lnk`。
 
