@@ -1485,8 +1485,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         bridgeFetch(cfg, "/api/diagnosis", { timeoutMs: 5000 }).catch(() => ({ ok: false, data: null })),
         bridgeFetch(cfg, "/api/proposals", { timeoutMs: 5000 }).catch(() => ({ ok: false, data: null }))
       ]);
+      const known = new Set(Array.isArray(msg.knownReports) ? msg.knownReports : []);
+      const missing = (diag.data?.historyIds || []).filter(key => !known.has(key)).slice(0, 12);
+      const history = await Promise.all(missing.map(async key => {
+        try { return (await bridgeFetch(cfg, "/api/diagnosis?report=" + encodeURIComponent(key), { timeoutMs: 8000 })).data?.report; }
+        catch { return null; }
+      }));
       return {
         ok: true,
+        reports: history.filter(Boolean),
         diagnosis: diag.ok ? diag.data : null,
         proposals: prop.ok ? prop.data : null
       };

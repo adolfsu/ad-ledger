@@ -733,7 +733,7 @@
     if (focus === "sales_ad" && flags.has("sales_ad_change")) action = `先查 ${last.date} 的成交回落，核对当天推广花费是否仍有成交支撑，再决定是否收紧投放。`;
     if (focus === "stability" && stable) action = "核对盈利是否来自多个成交日。后续报表若继续稳定，可列为扩大投放的候选。";
     return { severe, escalated, escalationLabel: change ? "跟进后亏损扩大" : "新增亏损信号", watching, hasWatch, pending, stable, unhandled, attention, rank, urgency, category, reason,
-      facts: [...facts.values()], evidenceKeys: [...facts.keys()], action, reference, habit, baseline };
+      facts: [...facts.values()], evidenceKeys: [...facts.keys()], selectedFacts: [...new Set(model?.evidenceKeys || [])].map(k => facts.get(k)).filter(Boolean), action, reference, habit, baseline };
   }
 
   /* ---------------- 第三本档案：历史实战画像自动统计 ---------------- */
@@ -955,7 +955,7 @@
       var id = String(it.linkId || it.id || "").trim();
       if (!id) return;
       var cat = String(it.category || "").trim().toLowerCase();
-      if (!Object.hasOwn(CAT_MAP, cat)) cat = "watch";
+      if (!Object.hasOwn(CAT_MAP, cat)) return;
       var urg = Math.max(1, Math.min(5, Math.round(Number(it.urgency) || (cat === "stop" ? 5 : cat === "adjust" ? 4 : cat === "scale" ? 3 : 2))));
       var item = {
         linkId: id,
@@ -1041,6 +1041,7 @@
 
   var api = {
     CATEGORIES: CATEGORIES,
+    REVIEW_FOCUS,
     CAT_MAP: CAT_MAP,
     FLAG_META: FLAG_META,
     DEFAULT_THRESHOLDS: DEFAULT_THRESHOLDS,

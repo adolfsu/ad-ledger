@@ -78,22 +78,23 @@ function mergeFile(file, update) {
   } finally { fs.rmSync(temporary, { force: true }); }
 }
 
-function setupClients(configDir, { home = os.homedir(), dshHome = process.env.DSH_HOME || path.join(home, ".dsh"), directory = __dirname } = {}) {
+function setupClients(configDir, { home = os.homedir(), dshHome = process.env.DSH_HOME || path.join(home, ".dsh"), directory = __dirname, client } = {}) {
   const wb = connection("workbuddy", directory);
   const dsh = dshPatch(connection("dsh", directory));
   const doubao = connection("doubao", directory);
   const doubaoFile = path.join(configDir, "豆包工作连接.txt");
-  fs.writeFileSync(doubaoFile, ["豆包工作 → 插件·技能·连接器 → 连接器 → 投放链接分析 → 编辑。首次使用时点「添加」。", "",
+  if (!client || client === "doubao") fs.writeFileSync(doubaoFile, ["豆包工作 → 插件·技能·连接器 → 连接器 → 投放链接分析 → 编辑。首次使用时点「添加」。", "",
     "服务器名称", "投放链接分析", "传输类型", "STDIO", "运行命令", doubao.command, "参数（单独一项）", doubao.args[0],
     "环境变量", "留空", "", "保存。已有连接显示「运行失败」时，点「重新启动」。在新工作任务中选择「本地电脑」，发送「分析投放链接」。"].join("\r\n") + "\r\n", "utf8");
-  fs.writeFileSync(path.join(configDir, "workbuddy-mcp.json"), JSON.stringify({ mcpServers: { [SERVER_NAME]: wb } }, null, 2) + "\n");
-  fs.writeFileSync(path.join(configDir, "dsh-ledger.patch.yml"), JSON.stringify([dsh], null, 2) + "\n");
+  if (!client || client === "workbuddy") fs.writeFileSync(path.join(configDir, "workbuddy-mcp.json"), JSON.stringify({ mcpServers: { [SERVER_NAME]: wb } }, null, 2) + "\n");
+  if (!client || client === "dsh") fs.writeFileSync(path.join(configDir, "dsh-ledger.patch.yml"), JSON.stringify([dsh], null, 2) + "\n");
   const result = [];
   const targets = [
     ["WorkBuddy", path.join(home, ".workbuddy"), "mcp.json", text => workBuddyConfig(text, wb), "workbuddy-mcp.json"],
     ["DeepSeek Harness", dshHome, "cordis.patch.yml", text => dshConfig(text, dsh), "dsh-ledger.patch.yml"]
   ];
   for (const [name, dir, filename, update, fallback] of targets) {
+    if (client && name !== CLIENTS[client]) continue;
     if (!fs.existsSync(dir)) { result.push(`${name} 可用 ${path.join(configDir, fallback)} 接入。`); continue; }
     try {
       mergeFile(path.join(dir, filename), update);
@@ -105,7 +106,7 @@ function setupClients(configDir, { home = os.homedir(), dshHome = process.env.DS
       result.push(`${name} 需要手动接入（${detail}）。配置文件位于 ${path.join(configDir, fallback)}`);
     }
   }
-  result.push(`豆包工作首次从自定义连接器添加，填写内容见 ${doubaoFile}`);
+  if (!client || client === "doubao") result.push(`豆包工作首次从自定义连接器添加，填写内容见 ${doubaoFile}`);
   return result;
 }
 

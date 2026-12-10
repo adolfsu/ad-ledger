@@ -103,6 +103,8 @@ test("MCP 推回的证据、习惯和报表版本与插件匹配，待办仅保�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "adledger-review-mcp-"));
   t.after(() => {
     for (const name of ["diagnosis.json", "proposals.json"]) fs.rmSync(path.join(dir, name), {force:true});
+    const reports = path.join(dir, "reports");
+    if (fs.existsSync(reports)) { for (const name of fs.readdirSync(reports)) fs.unlinkSync(path.join(reports, name)); fs.rmdirSync(reports); }
     fs.rmdirSync(dir);
   });
   const item = {linkId:"A", category:"adjust", evidenceKeys:["big_loss_3d"], focus:"sales_ad", habitId:"h_init_loss", action:"旧版自由文字"};

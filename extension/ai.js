@@ -36,6 +36,7 @@
   var board = null;
   var core = null;
   var mounted = false;
+  let reportView, libraryReady = false;
 
   var state = {
     profile: null,
@@ -153,9 +154,10 @@
   }
   function pendingDiagnosis() {
     const ext = state.extDiagnosis;
-    if (!ext?.id || ext.id === state.seenDiagId || !sameAnalysisVersion(ext) || (ext.presetId && ext.presetId !== activePreset().id)) return false;
+    if (!ext?.id || externalId(ext) === state.seenDiagId || !sameAnalysisVersion(ext) || (ext.presetId && ext.presetId !== activePreset().id)) return false;
     return ext.scopeKey ? ext.scopeKey === currentCacheKey() : ext.at >= (board.getTableMeta()?.at || 0);
   }
+  function externalId(ext) { return JSON.stringify([ext.scopeKey || "", window.__reports.agentName(ext.agent).toLowerCase(), String(ext.id)]); }
   function sameAnalysisVersion(report) {
     const h = state.bridgeHealth;
     return !report.analysisVersion || h?.scopeKey !== currentCacheKey() || !h.analysisVersion || report.analysisVersion === h.analysisVersion;
@@ -199,12 +201,23 @@
     if (triggerBridge !== false) scheduleBridgePush("profile");
   }
 
-  async function saveResultToCache(resObj) {
+  function reportSnapshot() {
+    return { scopeKey: currentCacheKey(), meta: board.getTableMeta(), scope: state.scope, digests: state.digests,
+      activePreset: activePreset(), aiProfile: state.profile, analysisVersion: state.bridgeHealth?.scopeKey === currentCacheKey() ? state.bridgeHealth.analysisVersion : "" };
+  }
+
+  async function saveResultToCache(resObj, correction) {
     if (!resObj || resObj.source === "local") return;
     var key = currentCacheKey();
     var itemsArr = [];
     resObj.items.forEach(function (v) { itemsArr.push(v); });
+    if (!correction) {
+      resObj.id ||= crypto.randomUUID();
+      const stored = await reportView.save(window.__reports.freeze({...resObj, scopeKey:key}, reportSnapshot()));
+      if (stored && stored.at !== resObj.at) return {duplicate:true};
+    }
     state.cacheMap[key] = {
+      id: resObj.id || "", provider: resObj.provider || "",
       source: resObj.source,
       agent: resObj.agent || "",
       at: resObj.at || Date.now(),
@@ -227,6 +240,7 @@
     var map = new Map();
     hit.items.forEach(function (it) { if (it && it.linkId) map.set(String(it.linkId).toLowerCase(), it); });
     return {
+      id: hit.id || "", provider: hit.provider || "",
       source: hit.source || "builtin_ai",
       agent: hit.agent || "",
       at: hit.at || 0,
@@ -337,6 +351,13 @@
 .aim-item .it-meta{font-size:var(--fs-xs);color:var(--text3);margin-top:2px}
 .aim-tabs{display:flex;gap:4px;margin-bottom:8px;border-bottom:1px solid var(--border);padding-bottom:8px}
 .aim-code{width:100%;min-height:120px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fs-xs);background:var(--panel2);border:1px solid var(--border2);border-radius:10px;padding:8px 10px;color:var(--text);resize:vertical}
+.report-toolbar,.report-product-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin:12px 20px;color:var(--text2);font-size:var(--fs-sm)}
+.report-toolbar label{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%}.report-toolbar select,.report-product-head input,#aiWebSource{min-width:0;max-width:min(34vw,450px);background:var(--panel);color:var(--text);border:1px solid var(--border2);border-radius:8px;padding:5px 7px;font:inherit}.report-tabs{display:flex;gap:3px;border:1px solid var(--border);border-radius:10px;padding:3px;background:var(--panel2)}.report-tabs .btn{border-radius:7px}.report-check{font-size:var(--fs-xs)}
+.report-products{display:grid;gap:6px;margin:12px 20px 20px}.report-product{display:flex;align-items:center;gap:16px;width:100%;padding:12px 15px;text-align:left;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:10px;font:inherit;cursor:pointer}.report-product:hover,.help-agent:hover{border-color:var(--accent);background:var(--panel2)}.report-product>span:first-child{min-width:0;overflow-wrap:anywhere}.report-product small,.report-product-title small{display:block;margin-top:4px;color:var(--text3);font-size:var(--fs-xs)}.report-votes{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}.report-chevron{color:var(--text3)}
+.report-toolbar input[type=search],.report-product-head input{width:min(250px,85vw);max-width:100%;padding:6px 9px;font:inherit;border:1px solid var(--border2);border-radius:8px;background:var(--panel);color:var(--text)}.report-opinion>small{display:block;color:var(--text3);margin-top:5px}.report-actions{margin:0 20px;color:var(--text2)}.report-actions>summary{font-size:var(--fs-sm);cursor:pointer}.report-actions .ai-ctrl{margin-left:0;margin-right:0}
+.report-opinion{padding:12px;border:1px solid var(--border);background:var(--panel);border-radius:10px}.report-opinion header{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.report-opinion time{margin-left:auto;font-size:var(--fs-xs);color:var(--text3)}.report-facts{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin:9px 0 0;font-size:var(--fs-sm);line-height:1.55}.report-facts dt{color:var(--text3)}.report-facts dd{margin:0;overflow-wrap:anywhere}.report-earlier summary{cursor:pointer;margin:8px 0}.report-earlier article+article{margin-top:8px}
+.help-intro h3{margin:0 0 6px;font-size:var(--fs-xl)}.help-intro p,#boardHelpModal .aim-sec p{margin:0;color:var(--text2);line-height:1.6}.help-steps{margin:0;padding-left:24px;display:grid;gap:8px}.help-steps li::marker{color:var(--accent);font-weight:bold}.help-steps li span{display:block;color:var(--text2);line-height:1.6}.help-agents{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}.help-agent{display:grid;justify-items:center;gap:7px;padding:10px 3px;border-radius:9px;background:var(--panel);color:var(--text);border:1px solid var(--border2);font:inherit;font-weight:600;cursor:pointer}.help-symbol{display:grid;place-items:center;border-radius:8px;width:32px;height:32px;background:#2b3b44;color:white;font-family:ui-monospace,monospace}.symbol-1{background:#176455}.symbol-2{background:#3158a0}.symbol-3{background:#70518a}#helpCopyStatus{font-size:var(--fs-sm);color:var(--accent)}#helpCopyStatus:empty{display:none}#packScopeCheck[hidden]{display:none}
+@media(max-width:650px){.report-toolbar,.report-products,.report-product-head{margin-left:10px;margin-right:10px}.report-toolbar select{max-width:60vw}.report-votes{gap:3px}.help-agents{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:900px){
   .ai-ctrl,.ai-banners,.ai-sumnote{margin-left:12px;margin-right:12px}
   .ai-buckets,.ai-subbar,.ai-body{padding-left:12px;padding-right:12px}
@@ -382,6 +403,12 @@
 
     /* 若当前结果不是刚加载的外部 Agent，尝试恢复同作用域的 AI 缓存；无缓存则用本地初筛 */
     var cached = restoreCacheForCurrentScope();
+    if (libraryReady) {
+      const latest = reportView.newestFor(currentCacheKey(),sameAnalysisVersion);
+      if (!latest) cached = null;
+      else if (!cached || cached.at !== latest.at || (cached.id && cached.id !== latest.id) ||
+        (cached.id && (cached.source !== latest.source || cached.agent !== latest.agent || cached.provider !== latest.provider))) cached = reportView.result(latest);
+    }
     if (cached && cached.items.size) {
       state.activeResult = cached;
     } else {
@@ -490,8 +517,7 @@
     updateLossTicker(reviewRows());
     updateTabBadge();
     const reportBtn = $("agentReportBtn");
-    const ready = state.activeResult?.source === "external_agent" ||
-      (state.extDiagnosis?.scopeKey === currentCacheKey() && state.extDiagnosis.items?.length > 0 && sameAnalysisVersion(state.extDiagnosis));
+    const ready = state.activeResult?.source !== "local" || !!reportView.newestFor(currentCacheKey(),sameAnalysisVersion);
     reportBtn.classList.toggle("hidden", !state.digests.length);
     reportBtn.disabled = !ready;
     reportBtn.textContent = ready ? "查看报告" : "等待 Agent 报告";
@@ -502,12 +528,14 @@
     var days = effectiveDays();
     var res = state.activeResult || { source: "local", items: new Map() };
     var hasRows = (board.getRows() || []).length > 0;
+    const history = reportView.layout(currentCacheKey());
+    const liveDigests = history.content === null ? state.digests : [];
 
     /* 统计各桶数量与净利润 */
     var counts = { all: 0 };
     var profits = { all: 0 };
     core.CATEGORIES.forEach(function (c) { counts[c.key] = 0; profits[c.key] = 0; });
-    state.digests.forEach(function (d) {
+    liveDigests.forEach(function (d) {
       var dg = diagForDigest(d);
       var k = core.CAT_MAP[dg.category] ? dg.category : "watch";
       counts.all++;
@@ -518,7 +546,7 @@
 
     /* 过滤 + 排序卡片列表 */
     var kw = (state.keyword || "").trim().toLowerCase();
-    var visible = state.digests.filter(function (d) {
+    var visible = liveDigests.filter(function (d) {
       var dg = diagForDigest(d);
       if (state.bucket !== "all" && dg.category !== state.bucket) return false;
       if (kw) {
@@ -550,6 +578,9 @@
     }).join("");
 
     var bannersHtml = "";
+    if (state.bridgeOnline && state.bridgeHealth?.app === "adledger-bridge" && !state.bridgeHealth.reportHistory) {
+      bannersHtml += '<div class="ai-banner info"><span class="btxt">本机连接程序需要升级才能分别保存各 Agent 的报告。在「使用说明」复制所用 Agent 的设置说明，发给它即可检查并升级。</span></div>';
+    }
     if (pendingDiagnosis()) {
       bannersHtml += '<div class="ai-banner info"><span class="btxt">🤖 收到来自 <b>' + esc(state.extDiagnosis.agent || "本地 Agent") + "</b> 的最新分类诊断（" + state.extDiagnosis.items.length + " 个链接 · " + fmtTime(state.extDiagnosis.at) + '）</span>' +
         '<button type="button" class="btn primary" data-ai-act="loadExtDiag">加载查看</button>' +
@@ -559,7 +590,7 @@
       bannersHtml += '<div class="ai-banner warn"><span class="btxt">✨ 收到 <b>' + state.extProposals.length + '</b> 份待审核建议单（规则/操盘习惯优化或待办计划提议，确认后才生效）</span>' +
         '<button type="button" class="btn primary" data-ai-act="openProposals">审核并确认</button></div>';
     }
-    if (res.source === "local" && hasRows && state.digests.length) {
+    if (res.source === "local" && hasRows && liveDigests.length) {
       bannersHtml += '<div class="ai-banner info"><span class="btxt">当前按「' + esc(preset.name) + '」本地初筛。AI 可结合历史调整和已保存的习惯选择核查方向。</span></div>';
     }
 
@@ -583,7 +614,7 @@
       ? ("当前结果：内置 AI（" + esc(res.agent || (state.aiCfg && state.aiCfg.model) || "") + " · " + fmtTime(res.at) + "）")
       : res.source === "external_agent"
         ? ("当前结果：外部 Agent（" + esc(res.agent || "本地 Agent") + " · " + fmtTime(res.at) + "）")
-        : "当前结果：本地硬标准初筛";
+        : res.source === "web_ai" ? ("当前结果：网页版 · " + esc(res.agent) + " · " + fmtTime(res.at)) : "当前结果：本地硬标准初筛";
 
     var summaryHtml = res.source === "local" ? "" : `<div class="ai-sumnote">${esc(board.getTableMeta()?.name || "当前报表")} · ${esc(state.scope.fromDate)} 至 ${esc(state.scope.toDate)} · 覆盖 ${state.digests.filter(d => res.items.has(d.linkId.toLowerCase())).length} / ${state.digests.length} 条链接 · 严重亏损 ${lossEntries.length} 条</div>`;
 
@@ -600,7 +631,7 @@
 
     var unresFb = (state.profile.feedback || []).filter(function (f) { return !f.resolved; }).length;
 
-    wrap.innerHTML =
+    wrap.innerHTML = history.toolbar + (history.content !== null ? '<details class="report-actions"' + (state.running || wrap.querySelector('.report-actions')?.open ? ' open' : '') + '><summary>分析当前报表</summary>' : '') +
       '<div class="ai-ctrl">' +
         '<span class="lbl">分析方案：</span>' +
         '<select id="aiPresetSel">' + presetOpts + "</select>" +
@@ -617,8 +648,8 @@
         '<button type="button" class="btn" data-ai-act="openBridge" title="连接本机 Agent 并接收分析报告"><span class="ai-dot' + (state.bridgeOnline ? " on" : "") + '"></span>本地接口</button>' +
         '<button type="button" class="btn" data-ai-act="openAiCfg">⚙ AI 设置</button>' +
       "</div>" +
-      (bannersHtml ? ('<div class="ai-banners">' + bannersHtml + "</div>") : "") +
-      '<div class="ai-buckets">' + bucketsHtml + "</div>" +
+      (history.content !== null ? '</details>' : '') + (bannersHtml ? ('<div class="ai-banners">' + bannersHtml + "</div>") : "") +
+      (history.content ?? ('<div class="ai-buckets">' + bucketsHtml + "</div>" +
       '<div class="ai-subbar">' +
         '<div class="searchbox"><span class="icon">🔍</span><input id="aiSearch" type="text" placeholder="搜索链接ID / 标题 / 店铺 / 原因…" value="' + esc(state.keyword) + '"></div>' +
         '<span>排序：</span><select id="aiSort">' +
@@ -631,7 +662,7 @@
         '<span style="margin-left:auto">' + sourceLine + "</span>" +
       "</div>" +
       summaryHtml +
-      '<div class="ai-body" id="aiBody">' + bodyHtml + "</div>";
+      '<div class="ai-body" id="aiBody">' + bodyHtml + "</div>"));
 
   }
 
@@ -735,8 +766,8 @@
     if (!permOk) { toast("未授予访问该 AI 接口域名的权限", "err"); return; }
 
     var token = ++state.runToken;
-    const inputKey = currentCacheKey();
-    var stale = function () { return token !== state.runToken || inputKey !== currentCacheKey(); };
+    const inputKey = currentCacheKey(), inputRevision = state.revision;
+    var stale = function () { return token !== state.runToken || inputRevision !== state.revision || inputKey !== currentCacheKey(); };
     var runId = "ai_" + Date.now();
     state.running = true;
     state.runId = runId;
@@ -806,6 +837,7 @@
 
       state.activeResult = {
         source: "builtin_ai",
+        provider: cfg.provider || "custom",
         agent: cfg.model || "AI",
         at: Date.now(),
         presetId: preset.id,
@@ -891,7 +923,7 @@
       if (!state.localFixes[ckey]) state.localFixes[ckey] = {};
       state.localFixes[ckey][lk] = updated;
     } else {
-      await saveResultToCache(state.activeResult);
+      await saveResultToCache(state.activeResult, true);
     }
 
     state.editingFeedbackLink = "";
@@ -1451,13 +1483,42 @@
   }
 
   /* ---------------- 弹窗 5：复制分析包 & 粘贴回填（免 Key 备用） ---------------- */
-  function openCopyPackModal() {
+  let guideSections;
+  async function openHelp() {
+    const m = ensureModal("boardHelpModal", "使用说明", 720);
+    const body = m.querySelector(".mbody"), foot = m.querySelector(".mfoot");
+    const clients = [["Codex",">_"],["WorkBuddy","W"],["DeepSeek Harness","DS"],["豆包工作","豆"]];
+    body.innerHTML = `<section class="help-intro"><h3>从利润表找到要处理的链接</h3><p>看板按报表计算盈亏、标出严重亏损，并把不同 AI 对同一商品的判断放在一起。平衡投产是按区间利润估算的盈亏参考。</p></section>
+      <ol class="help-steps"><li><b>导入报表</b><span>在明细页点「导入表格」或「一键抓取」。顶部亏损提醒可直接定位链接。</span></li><li><b>获取诊断</b><span>在已连接的 Agent 中发“分析投放链接”。用网页版 AI 时，在「AI 诊断」复制分析包，再填入来源并粘贴回复。</span></li><li><b>对照后跟进</b><span>在「AI 诊断」按来源和日期挑报告，或按商品查看各家判断。回到当前报表可看趋势、加入核查待办。</span></li></ol>
+      <section class="aim-sec"><h4>连接你使用的 Agent</h4><p>点一个图标复制专属设置说明，再粘贴进这个 Agent 的本机聊天。</p><div class="help-agents">${clients.map(([name,icon],i) => `<button type="button" class="help-agent" data-setup="${name}" aria-label="复制 ${name} 接入说明" disabled><span class="help-symbol symbol-${i}" aria-hidden="true">${esc(icon)}</span>${name}</button>`).join("")}</div><div id="helpCopyStatus" role="status"></div></section>`;
+    foot.innerHTML = '<button type="button" class="btn" data-aim-close="1">关闭</button>';
+    m.classList.add("show");
+    try {
+      if (!guideSections) {
+        const response = await fetch(chrome.runtime.getURL("Agent接入说明.md"));
+        if (!response.ok) throw Error("读取随插件安装的接入说明失败，请重新加载插件。");
+        const parts = (await response.text()).replace(/\r\n/g,"\n").split(/^## /m).slice(1);
+        guideSections = new Map(parts.map(part => { const n = part.indexOf("\n"); return [part.slice(0,n),part.slice(n+1).trim()]; }));
+      }
+      for (const b of body.querySelectorAll("[data-setup]")) {
+        b.disabled = false;
+        b.onclick = async () => {
+          const name = b.dataset.setup, text = ["请完成「投放利润看板」的 " + name + " 接入。", ...["准备", name, "验收与日常使用"].map(key => guideSections.get(key))].join("\n\n");
+          const status = $("helpCopyStatus");
+          try { await navigator.clipboard.writeText(text); status.textContent = `已复制。打开 ${name} 的本机聊天，粘贴并发送。`; }
+          catch { status.innerHTML = '<textarea class="aim-code" aria-label="接入说明" readonly></textarea>'; const area = status.firstChild; area.value = text; area.select(); if (document.execCommand("copy")) status.textContent = `已复制 ${name} 接入说明`; else toast("说明已选中，可按 Ctrl+C 复制", "warn"); }
+        };
+      }
+    } catch (error) { $("helpCopyStatus").textContent = error.message; }
+  }
+
+  async function openCopyPackModal() {
     var m = ensureModal("aiPackModal", "📋 免 Key 备用 · 复制分析包 / 粘贴结果回填", 760);
     var body = m.querySelector(".mbody");
     var foot = m.querySelector(".mfoot");
     var preset = activePreset();
     var take = state.digests.slice(0, 60);
-    const packKey = currentCacheKey(), packIds = new Set(take.map(d => d.linkId.toLowerCase()));
+    const packKey = currentCacheKey(), packRevision = state.revision, packIds = new Set(take.map(d => d.linkId.toLowerCase()));
     var req = core.buildBatchPrompt(take, {
       preset: preset,
       habits: state.profile.habits,
@@ -1466,21 +1527,25 @@
       scope: state.scope,
       maskShop: !!(state.aiCfg && state.aiCfg.maskShop)
     });
-    var fullText = req.messages[0].content + "\n\n" + req.messages[1].content;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([packKey, req.messages])));
+    const packTag = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2,"0")).join("");
+    var fullText = req.messages[0].content + "\n\n" + req.messages[1].content + "\n请在回复 JSON 的顶层同时原样返回这些标记：" + JSON.stringify({scopeKey:packTag,reportId:crypto.randomUUID()});
+    const webNames = new Set(["ChatGPT","豆包","DeepSeek","Kimi","通义千问","Claude", ...[...reportView.catalog.values()].filter(r => r.source === "web_ai").map(r => r.agent)]);
 
     body.innerHTML =
       '<div class="aim-sec"><h4>第 1 步：复制打包好的数据与规则（含前 ' + take.length + ' 个链接），直接发给任意网页版 AI</h4>' +
         '<textarea class="aim-code" id="aiPackOut" readonly>' + esc(fullText) + "</textarea>" +
         '<div><button type="button" class="btn primary" id="aiPackCopy">一键复制全部内容</button></div>' +
       "</div>" +
-      '<div class="aim-sec"><h4>第 2 步（可选）：把 AI 回复的 JSON 粘贴到这里，自动渲染成 6 桶诊断卡片</h4>' +
+      '<div class="aim-sec"><h4>保存网页版 AI 的回复</h4><label>网页版 AI 名称 <input id="aiWebSource" list="webProviders" placeholder="选择或输入，例如 ChatGPT" maxlength="80"></label><datalist id="webProviders">' + [...webNames].map(n => `<option>${esc(n)}</option>`).join("") + '</datalist>' +
         '<textarea class="aim-code" id="aiPackIn" placeholder=\'把 AI 回复粘贴在这里（含 {"items":[...]}）\'></textarea>' +
+        '<label id="packScopeCheck" hidden><input id="packScopeConfirmed" type="checkbox"> 我已核对：回复来自上面这份报表和分析范围。</label>' +
       "</div>";
 
     foot.innerHTML =
       '<span class="mhint" id="aiPackMsg">单文件网页 AI 也能用，不用配 API Key</span>' +
       '<button type="button" class="btn" data-aim-close="1">关闭</button>' +
-      '<button type="button" class="btn primary" id="aiPackImport">解析并渲染卡片</button>';
+      '<button type="button" class="btn primary" id="aiPackImport">保存报告</button>';
 
     $("aiPackCopy").onclick = function () {
       navigator.clipboard.writeText(fullText).then(function () {
@@ -1496,28 +1561,35 @@
       var raw = ($("aiPackIn").value || "").trim();
       if (!raw) { $("aiPackMsg").textContent = "请先粘贴 AI 返回的 JSON"; return; }
       try {
+        const sourceName = $("aiWebSource").value.trim();
+        if (!sourceName) throw Error("请填这份报告的网页版 AI 名称");
         var parsed = core.extractJson(raw);
+        if (parsed.scopeKey && parsed.scopeKey !== packTag && parsed.scopeKey !== packKey) throw Error("回复属于另一份报表或范围，请切回原报表导入");
+        if (!parsed.scopeKey && !$("packScopeConfirmed").checked) { $("packScopeCheck").hidden = false; throw Error("回复没有报表标记，请核对后勾选确认"); }
         var norm = core.normalizeDiagnosisItems(parsed);
         if (!norm.items.length) throw new Error("没有识别到有效诊断条目（需要含 linkId）");
         var map = new Map();
-        if (packKey !== currentCacheKey()) throw new Error("报表或方案已变化，请重新打开并复制分析包");
+        if (packKey !== currentCacheKey() || packRevision !== state.revision) throw new Error("报表或分析依据已变化，请重新打开并复制分析包");
         norm.items.forEach(function (it) { const id = it.linkId.toLowerCase(); if (packIds.has(id)) map.set(id, it); });
         if (!map.size) throw new Error("这份分析包没有匹配的链接");
         state.activeResult = {
-          source: "builtin_ai",
-          agent: "手动导入的 AI 回复",
+          source: "web_ai",
+          id: typeof parsed.reportId === "string" && /^[\da-f-]{36}$/i.test(parsed.reportId) ? parsed.reportId : "",
+          agent: sourceName,
           at: Date.now(),
           presetId: preset.id,
           items: map
         };
-        await saveResultToCache(state.activeResult);
+        $("aiPackImport").disabled = true;
+        const saved = await saveResultToCache(state.activeResult);
+        reportView.live();
         m.classList.remove("show");
         renderView();
-        toast("已导入 " + map.size + " 条 AI 诊断卡片", "ok");
+        toast(saved?.duplicate ? "这份回复已保存。要另做一份，请复制新的分析包。" : "已导入 " + map.size + " 条 AI 诊断卡片", "ok");
       } catch (e) {
         $("aiPackMsg").className = "mhint warn";
         $("aiPackMsg").textContent = "解析失败：" + ((e && e.message) || e);
-      }
+      } finally { $("aiPackImport").disabled = false; }
     };
 
     m.classList.add("show");
@@ -1680,7 +1752,14 @@
     return r || { ok: false, msg: "推送失败" };
   }
 
-  async function pollBridge(manual) {
+  let pollInFlight;
+  function pollBridge(manual) {
+    if (!pollInFlight) pollInFlight = pullReports(manual).catch(error => {
+      toast("报告库读取失败：" + error.message, "err"); return {ok:false, msg:error.message};
+    }).finally(() => { pollInFlight = null; });
+    return pollInFlight;
+  }
+  async function pullReports(manual) {
     if (!state.bridgeCfg || (!state.bridgeCfg.enabled && !manual)) {
       return { ok: false, msg: "本地接口未启用" };
     }
@@ -1692,19 +1771,24 @@
       if (board && board.getView() === "ai") updateBridgeDot();
       return { ok: false, msg: (ping && ping.msg) || "本地接口离线" };
     }
-    var pull = await send("bridge:pull");
+    var pull = await send("bridge:pull", {knownReports:[...reportView.catalog.values()].map(r => r.remoteKey).filter(Boolean)});
     if (!pull || !pull.ok) return { ok: false, msg: "拉取失败" };
 
     var gotDiag = pull.diagnosis && pull.diagnosis.diagnosis ? pull.diagnosis.diagnosis : null;
     var gotProps = pull.proposals && Array.isArray(pull.proposals.proposals) ? pull.proposals.proposals : [];
     var changed = previousVersion !== state.bridgeHealth?.analysisVersion;
+    for (const record of pull.reports || []) { await reportView.save(record); changed = true; }
 
     if (gotDiag && gotDiag.id && Array.isArray(gotDiag.items) && gotDiag.items.length) {
-      if (!state.extDiagnosis || state.extDiagnosis.id !== gotDiag.id) {
+      if (!state.extDiagnosis || externalId(state.extDiagnosis) !== externalId(gotDiag)) {
         state.extDiagnosis = gotDiag;
         changed = true;
       }
-      if (gotDiag.scopeKey === currentCacheKey() && gotDiag.id !== state.seenDiagId && state.digests.length && sameAnalysisVersion(gotDiag)) loadExternalDiagnosis(true);
+      if (gotDiag.scopeKey === currentCacheKey() && externalId(gotDiag) !== state.seenDiagId && state.digests.length && sameAnalysisVersion(gotDiag)) await loadExternalDiagnosis(true);
+      else if (![...reportView.catalog.values()].some(r => r.source === "external_agent" && externalId(r) === externalId(gotDiag))) {
+        await reportView.save(window.__reports.freeze(gotDiag,reportSnapshot()));
+        changed = true;
+      }
     }
     var oldIds = state.extProposals.map(function (p) { return p.id; }).join(",");
     var newIds = gotProps.map(function (p) { return p.id; }).join(",");
@@ -1728,7 +1812,7 @@
     if (dot) dot.classList.toggle("on", !!state.bridgeOnline);
   }
 
-  function loadExternalDiagnosis(automatic) {
+  async function loadExternalDiagnosis(automatic) {
     var ext = state.extDiagnosis;
     if (!ext || !Array.isArray(ext.items)) return;
     if (!sameAnalysisVersion(ext)) return toast("报表依据已更新，请在 Agent 中重新分析投放链接", {kind:"warn"});
@@ -1742,15 +1826,16 @@
     if (!map.size) return toast("当前报表范围没有匹配的诊断链接", {kind:"warn"});
     state.activeResult = {
       source: "external_agent",
+      id: ext.id,
       analysisVersion: ext.analysisVersion || "",
       agent: ext.agent || "本地 Agent",
       at: ext.at || Date.now(),
       presetId: ext.presetId || activePreset().id,
       items: map
     };
-    state.seenDiagId = ext.id;
+    await saveResultToCache(state.activeResult);
+    state.seenDiagId = externalId(ext);
     storageSet({ [SEEN_EXT_KEY]: state.seenDiagId });
-    saveResultToCache(state.activeResult);
     renderView();
     if (!automatic) toast("已加载来自「" + (ext.agent || "本地 Agent") + "」的 " + map.size + " 条诊断卡片", "ok");
   }
@@ -1761,11 +1846,13 @@
     if (!wrap) return;
 
     $("agentReportBtn").onclick = () => {
-      if (state.activeResult?.source !== "external_agent" && state.extDiagnosis?.scopeKey === currentCacheKey()) loadExternalDiagnosis(true);
+      reportView.live();
       state.bucket = "all";
       state.keyword = "";
       board.switchView("ai");
     };
+    $("boardHelp").classList.remove("hidden");
+    $("boardHelp").onclick = openHelp;
 
     $("lossCount").onclick = () => {
       if (lossEntries.length) board.openLinkDetails(lossEntries.map(({d}) => d.linkId), state.scope);
@@ -1787,6 +1874,7 @@
     });
 
     wrap.addEventListener("click", function (e) {
+      if (reportView.click(e.target)) return;
       var img = e.target.closest("[data-ai-img]");
       if (img) { board.showLightbox(img.dataset.aiImg); return; }
 
@@ -1862,6 +1950,7 @@
 
     wrap.addEventListener("change", async function (e) {
       var t = e.target;
+      if (reportView.change(t)) return;
       if (t.id === "aiPresetSel") {
         state.profile.activePresetId = t.value;
         state.daysOverride = null;
@@ -1875,6 +1964,12 @@
 
     var kwTimer = null;
     wrap.addEventListener("input", function (e) {
+      if (["reportSearch", "reportCardSearch"].includes(e.target.id) && !e.isComposing) {
+        const input = e.target, position = input.selectionStart;
+        reportView.search(input.id,input.value);
+        const next = $(input.id); next?.focus(); next?.setSelectionRange(position,position);
+        return;
+      }
       if (e.target.id !== "aiSearch") return;
       clearTimeout(kwTimer);
       var val = e.target.value;
@@ -1898,7 +1993,7 @@
     /* Esc 关闭 AI 相关弹窗 */
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape") return;
-      ["aiCfgModal", "aiPresetModal", "aiProfileModal", "aiPropModal", "aiPackModal", "aiBridgeModal"].forEach(function (id) {
+      ["aiCfgModal", "aiPresetModal", "aiProfileModal", "aiPropModal", "aiPackModal", "aiBridgeModal", "boardHelpModal", "reportProductModal"].forEach(function (id) {
         var m = $(id);
         if (m && m.classList.contains("show")) m.classList.remove("show");
       });
@@ -1929,12 +2024,23 @@
     mounted = true;
     board = window.__board;
     core = window.__aiCore;
+    reportView = window.createReportView({esc, render: renderView, modal: ensureModal, toast,
+      providerLabel: id => PROVIDERS.find(p => p.id === id)?.name.split("（")[0] || id});
 
     injectStyles();
     var tab = $("tabAi");
     if (tab) tab.classList.remove("hidden");
 
     await loadProfile();
+    recomputeDigests();
+    try {
+      await reportView.refresh();
+      const snapshot = reportSnapshot();
+      for (const [key, old] of Object.entries(state.cacheMap)) {
+        if (Array.isArray(old?.items) && old.source !== "local") await reportView.save(window.__reports.freeze({...old,scopeKey:key},snapshot));
+      }
+      libraryReady = true;
+    } catch (error) { toast("报告库暂时无法打开：" + error.message, "err"); }
     var [aiR, brR] = await Promise.all([send("ai:getCfg"), send("bridge:getCfg")]);
     if (aiR && aiR.ok) state.aiCfg = aiR.cfg;
     if (brR && brR.ok) state.bridgeCfg = brR.cfg;

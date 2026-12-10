@@ -13,7 +13,7 @@
 - 改完 `index.html` 必须执行 `node build/build.js`（Chrome 扩展页禁止内联脚本，构建负责把内联 `<script>` 拆成 `app.js`、把 `onclick`/`onerror` 换成 `data-*` + 事件委托、把 `localStorage` 换成 `store.js` 的 `ST`）。
 - 构建脚本带自检：内联脚本、内联事件、`eval`、残留 `localStorage` 任一命中都会报错退出；替换数量对不上也会报错，别绕过。
 - `extension/manifest.json` 的 `version` 由构建自动跟随 `#verBadge`，不要手改。
-- `extension/bg.js`（云同步后台 + 下载监听 + AI 请求代理 + 本地 Bridge 通道）、`extension/sync.js`（同步面板）、`extension/import.js`（导出文件提示与取文件）、`extension/ai-core.js`（本地算账体检引擎与三本档案纯逻辑）、`extension/ai.js`（`🤖 AI 诊断` 页与 6 个弹窗）是插件独有文件，不参与源码拆包、可以直接改；但 `build/build.js` 负责按 `store.js → app.js → sync.js → import.js → ai-core.js → ai.js` 顺序把脚本写入 `app.html`，改动加载顺序时需同步更新 `build/build.js`。
+- `extension/bg.js`、`sync.js`、`import.js`、`ai-core.js`、`reports.js`、`report-library.js`、`report-view.js`、`ai.js` 和 `Agent接入说明.md` 为独立维护的插件文件。`build/build.js` 负责按 `store.js → app.js → sync.js → import.js → ai-core.js → reports.js → report-library.js → report-view.js → ai.js` 顺序把脚本写入 `app.html`。`reports.js` 同时供本机服务冻结报告依据与标识来源。发布 Agent 包时须包含 `bridge/reports.js`、`extension/reports.js`、`extension/ai-core.js` 和接入说明。
 - 抓取回的文件**不能假定是 xlsx**：`jst.js` 的 `sniff()` 与 `bg.js` 的 `jstSniff()` 必须保持同一套判定（zip→xlsx / OLE→xls / 文本→csv），改一处就要改另一处；导出地址的 content-type 实测是 `application/octet-stream`，不可信。
 - `bg.js` 的 `jstPull()` 是「文件取不回来」时的兜底：按 `GetPFSkuV3List` 分页拉数据、用响应里的 `fldHeads[].title` 当表头。它靠「元素里含有多少个列字段」自适应找数据数组，不写死 `list/rows/items` 这些字段名。
 - `extension/jst.js` 里的 `JST_VER` 改了要一起改注释里的用法：它只在重复注入时用来判断新旧，实际靠 `removeListener` 替换旧监听，所以改逻辑不必动版本号，但**新增消息类型时必须保证幂等**（重注入后只留一个监听）。

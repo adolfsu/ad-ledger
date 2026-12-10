@@ -28,6 +28,8 @@ const { port: PORT, token: TOKEN, dataDir: DATA_DIR } = require("./settings.js")
 const MAX_BODY_BYTES = 64 * 1024 * 1024; // 64 MB，容得下十万行以上原始明细
 const { normalizeDiagnosisItems, normalizePlanSuggestions } = require("../extension/ai-core.js");
 const { analyzeLinks, snapshotVersion } = require("./analysis.js");
+const history = require("./reports.js");
+const { agentName } = require("../extension/reports.js");
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -37,6 +39,7 @@ const FILES = {
   presets: path.join(DATA_DIR, "presets.json"),
   diagnosis: path.join(DATA_DIR, "diagnosis.json"),
   analysis: path.join(DATA_DIR, "analysis-progress.json"),
+  runs: path.join(DATA_DIR, "analysis-runs.json"),
   proposals: path.join(DATA_DIR, "proposals.json")
 };
 
@@ -117,7 +120,7 @@ function getHealthSummary() {
   return {
     ok: true,
     app: "adledger-bridge",
-    version: "1.1.0",
+    version: "1.2.0", reportHistory: true,
     startedAt,
     host: HOST,
     port: PORT,
@@ -165,6 +168,7 @@ async function handleRequest(req, res) {
         "GET  /api/rows        按条件查询原始逐日明细行（?linkId=&shop=&from=&to=&limit=）",
         "GET  /api/presets     读取所有分析预设方案、个人操盘习惯本与纠偏反馈",
         "GET  /api/diagnosis   读取最新外部 Agent 推回的诊断结果",
+        "GET  /api/diagnosis?report=<historyId> 读取指定历史报告与当时的报表依据",
         "POST /api/diagnosis   [Agent调用] 推回分类诊断结果，看板直接渲染卡片",
         "GET  /api/proposals   读取待确认的规则优化与调整计划提议",
         "POST /api/proposals   [Agent调用] 推回规则/习惯修改建议或调整计划提议",
@@ -232,8 +236,16 @@ async function handleRequest(req, res) {
 
     if (req.method === "POST" && pathname === "/api/analysis") {
       const args = await readBody(req);
-      const result = analyzeLinks(args, readJson(FILES.snapshot, null), readJson(FILES.analysis, null),
-        run => writeJson(FILES.analysis, run), report => writeJson(FILES.diagnosis, report));
+      const snapshot = readJson(FILES.snapshot, null);
+      const previous = readJson(FILES.analysis, null);
+      const version = snapshot?.analysisVersion || (snapshot?.digests && snapshotVersion(snapshot));
+      const runs = readJson(FILES.runs, previous ? [previous] : []).filter(r => r.version === version);
+      const owner = agentName(args?.agent).toLowerCase();
+      const saved = args?.analysisId ? runs.find(r => r.id === args.analysisId) : runs.find(r => agentName(r.agent).toLowerCase() === owner);
+      const result = analyzeLinks(args, snapshot, saved, run => {
+        writeJson(FILES.runs, [...runs.filter(r => r !== saved), run]);
+        writeJson(FILES.analysis, run);
+      }, report => history.publish(report, snapshot, FILES.diagnosis, writeJson));
       return sendJson(req, res, 200, result);
     }
 
@@ -306,8 +318,12 @@ async function handleRequest(req, res) {
 
     /* ---------- 5. 读取 / 推回外部诊断结果 ---------- */
     if (req.method === "GET" && pathname === "/api/diagnosis") {
+      if (parsed.searchParams.has("report")) {
+        const report = history.get(parsed.searchParams.get("report"));
+        return sendJson(req, res, report ? 200 : 404, { ok: !!report, report });
+      }
       const diag = readJson(FILES.diagnosis, null);
-      return sendJson(req, res, 200, { ok: true, diagnosis: diag });
+      return sendJson(req, res, 200, { ok: true, diagnosis: diag, historyIds: history.keys() });
     }
 
     if (req.method === "POST" && pathname === "/api/diagnosis") {
@@ -325,18 +341,19 @@ async function handleRequest(req, res) {
         at: now,
         atIso: new Date(now).toISOString(),
         source: "external_agent",
-        agent: String(body.agent || "本地 Agent").trim(),
+        agent: agentName(body.agent),
         presetId: String(body.presetId || "").trim(),
         scopeKey: String(body.scopeKey || ""),
+        analysisVersion: String(body.analysisVersion || ""),
         summary: String(body.summary || "").trim(),
         items
       };
-      writeJson(FILES.diagnosis, record);
+      const saved = history.publish(record, readJson(FILES.snapshot, null), FILES.diagnosis, writeJson);
       return sendJson(req, res, 200, {
         ok: true,
         id: record.id,
-        count: items.length,
-        msg: `已接收来自 ${record.agent} 的 ${items.length} 条诊断结果，切回 Edge 看板即可查看`
+        count: saved.count,
+        msg: `已保存来自 ${saved.agent} 的 ${saved.count} 条诊断结果，切回看板即可查看`
       });
     }
 
@@ -409,10 +426,11 @@ async function handleRequest(req, res) {
 }
 
 function startServer(port, host) {
+  history.archive(readJson(FILES.diagnosis, null), readJson(FILES.snapshot, null));
   const srv = http.createServer(handleRequest);
   return new Promise((resolve, reject) => {
     srv.on("error", reject);
-    srv.listen(port || PORT, host || HOST, () => resolve(srv));
+    srv.listen(port ?? PORT, host || HOST, () => resolve(srv));
   });
 }
 

@@ -99,9 +99,11 @@ const TOOLS = [
       type: "object",
       required: ["items"],
       properties: {
+        id: { type: "string", description: "可选，同一份报告重试时沿用原 ID" },
         agent: { type: "string", description: "来源名称，如 Codex / WorkBuddy" },
         presetId: { type: "string", description: "本次参考的预设方案 ID" },
         scopeKey: { type: "string", description: "原样返回 get_board_snapshot 的 scopeKey，看板据此匹配当前报表和方案" },
+        analysisVersion: { type: "string", description: "原样返回快照的 analysisVersion，用于核对分析依据" },
         items: {
           type: "array",
           description: "逐链接诊断列表",
@@ -192,6 +194,7 @@ async function analyzeCurrent(args) {
     for (let i = 0; i < 15 && !h; i++) { await delay(300); try { h = await health(); } catch (err) { if (err.cause?.code !== "ECONNREFUSED") throw err; } }
     if (!h) throw Error("本机接口尚未启动，请运行「启用本机Agent.cmd」查看状态。");
   }
+  if (h.version && !h.reportHistory) throw Error("本机看板服务需要升级才能保存各来源的报告。请按看板「使用说明」的当前 Agent 指令更新原连接包并升级服务。");
   // 浏览器后台每分钟补传。分次等待以适应客户端的单次工具超时。
   const retryUntil = (h.startedAt || 0) + 75000;
   const waitUntil = Math.min(Date.now() + 20000, retryUntil);
@@ -256,18 +259,19 @@ function callTool(name, args) {
     if (!items.length) return { error: "请提供有效的链接 ID" };
     const now = Date.now();
     const record = {
-      id: "diag_" + now + "_" + Math.random().toString(36).slice(2, 6),
+      id: String(args.id || require("node:crypto").randomUUID()),
       at: now,
       atIso: new Date(now).toISOString(),
       source: "external_agent",
       agent: String(args.agent || "MCP Agent").trim(),
       presetId: String(args.presetId || "").trim(),
       scopeKey: String(args.scopeKey || ""),
+      analysisVersion: String(args.analysisVersion || ""),
       summary: String(args.summary || "").trim(),
       items
     };
-    writeJson(FILES.diagnosis, record);
-    return { ok: true, id: record.id, count: items.length, msg: "诊断结果已写入，切回 Edge 看板即可查看渲染后的分类卡片。" };
+    const saved = require("./reports.js").publish(record, readJson(FILES.snapshot, null), FILES.diagnosis, writeJson);
+    return { ok: true, id: saved.id, count: saved.count, msg: "诊断结果已写入，切回看板即可查看。" };
   }
   if (name === "push_rule_proposals" || name === "push_plan_suggestions") {
     const now = Date.now();
@@ -296,7 +300,7 @@ function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
-async function handleLine(line, client) {
+async function handleLine(line, client, session) {
   const s = line.trim();
   if (!s) return;
   let req;
@@ -305,6 +309,7 @@ async function handleLine(line, client) {
   const method = req.method;
   if (method === "notifications/initialized") return;
   if (method === "initialize") {
+    session.codex = /codex/i.test(String(req.params?.clientInfo?.name || ""));
     return send({
       jsonrpc: "2.0",
       id,
@@ -325,16 +330,9 @@ async function handleLine(line, client) {
     let out;
     try {
       if (client && p.name !== "analyze_ad_links") throw Error("此连接提供「分析投放链接」工具");
-      const args = client ? { ...p.arguments, agent: CLIENTS[client] } : p.arguments;
+      const args = client ? { ...p.arguments, agent: CLIENTS[client] } : session.codex && ["analyze_ad_links", "push_diagnosis"].includes(p.name)
+        ? { ...p.arguments, agent: "Codex" } : p.arguments;
       out = await callTool(p.name, args || {});
-      if (client && out.status === "complete") {
-        // 已在运行的 v3.10 服务只返回任务 ID，可从对应的报告补上来源。
-        if (!out.reportAgent) {
-          const report = readJson(FILES.diagnosis, null);
-          if (report?.id === out.analysisId) out.reportAgent = report.agent;
-        }
-        if (out.reportAgent && out.reportAgent !== CLIENTS[client]) out.message += ` 这份报告由 ${out.reportAgent} 发起，用户要求重新分析时可传 restart: true。`;
-      }
     }
     catch (err) { out = { error: err.message }; }
     return send({
@@ -354,7 +352,8 @@ async function handleLine(line, client) {
 function serve(client) {
   if (client && !Object.hasOwn(CLIENTS, client)) throw Error("未知的看板工作模式");
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on("line", line => handleLine(line, client));
+  const session = {};
+  rl.on("line", line => handleLine(line, client, session));
 }
 
 if (require.main === module) serve(process.argv.find(arg => arg.startsWith("--client="))?.slice(9));

@@ -9,19 +9,20 @@
 
 ## 一、在 Agent 中分析投放链接
 
-1. **首次连接**　将连接包解压到准备长期保留的目录，在已安装 Node.js 18 或更高版本的 Windows 电脑上双击 `启用本机Agent.cmd`。本机服务会立即启动，并在当前用户登录时启动。已安装 Codex 时，安装程序会为它添加 `ledger_board` 工具。
+1. **首次连接**　在顶栏「使用说明」点击所用客户端，把复制的指令发给该 Agent，让它设置并验收。在 Windows 上也可从固定目录运行 `node bridge/windows.js --client=codex|workbuddy|dsh|doubao`，其中 `--client=` 后只填所用客户端名称。双击 `启用本机Agent.cmd` 会尝试配置所有支持的客户端。需要 Node.js 18 或更高版本。[各客户端完整指令](../extension/Agent接入说明.md)
 2. **选择客户端**　按下表完成首次接入。打开新的工作任务，按客户端提示授权「分析投放链接」。
 3. **日常使用**　在看板导入利润表，向 Agent 发送 **“分析投放链接”**。Agent 按你的方案和习惯逐批检查，交回全部链接后，回明细页点 **「查看报告」**。报告显示报表名称、统计区间、已覆盖与应覆盖的链接数。关闭看板后可在下次打开时查看。
 
 | 客户端 | 首次接入 |
 | --- | --- |
+| Codex | 安装程序通过 `codex mcp add` 注册 `ledger_board`。在本机 Codex 新聊天中确认工具可用。 |
 | WorkBuddy | 连接包将 `ledger_board` 加入 `~/.workbuddy/mcp.json`。打开「专家·技能·连接器 → 连接器 → 自定义连接器」，在 `ledger_board` 下点一次「信任」，确认已启用，再新建任务。若列表里还没有它，从「关于 → 退出 WorkBuddy」完全退出并重开。如使用其他配置目录，可在「添加 MCP」中使用 `%LOCALAPPDATA%\AdLedgerAgent\workbuddy-mcp.json` 的内容。[官方入口](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Connector) |
 | 豆包工作 | 打开「插件·技能·连接器 → 连接器」，添加或编辑「投放链接分析」，选 `STDIO`。运行命令填 `node`，参数单独填 `%LOCALAPPDATA%\AdLedgerAgent\豆包工作连接.txt` 中的 `doubao.js` 路径，环境变量留空。保存后如果仍显示「运行失败」，点「重新启动」。在「新工作任务」选「本地电脑」。[官方说明](https://www.doubao.com/work/docs/zh-cn/articles/705018132598.md) |
 | DeepSeek Harness | 连接包在现有 DSH 用户目录的 `cordis.patch.yml` 添加看板工具。重新打开 DSH，用已配置模型的会话发起任务。自定义部署也可用 `--patch` 加载生成的 `dsh-ledger.patch.yml`。[官方配置说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/mcp-memory.zh.md) |
 
-以上三个入口会标记发起分析的客户端。同一报表和规则已有完整报告时会返回这份结果。想让当前 Agent 重做时，发送“重新分析投放链接”。
+四个客户端均已通过用户端连接验证。不同客户端对同一报表独立分析，并行提交时各自续跑。同一客户端在报表和分析依据相同时可复用自己的完成记录。要保存该来源的新判断，发送“重新分析投放链接”。
 
-WorkBuddy 和 DeepSeek Harness 已通过桌面任务回传验证。豆包工作已完成连接程序到插件的回传测试，桌面工作任务仍待验证。
+原位升级时保留原安装目录和数据文件。仅更新服务可运行 `node bridge/windows.js --service-only`。安装程序会核对旧服务的回环端口、数据目录、进程、Node 和脚本路径，升级后用 `GET /api/health` 核实 `reportHistory` 为 `true`。
 
 连接程序使用所在目录的 `bridge/data/` 保存已同步的报表。服务暂时离线时，浏览器保留最近一次待传报表，恢复后补传。浏览器完全退出期间，Agent 可使用最后一次已同步的报表，工具会给出其名称、统计区间和同步时间。若要取消登录启动，可在 `shell:startup` 中移除 `AdLedger Agent.lnk`。
 
@@ -47,7 +48,8 @@ WorkBuddy 和 DeepSeek Harness 已通过桌面任务回传验证。豆包工作�
 | `GET /api/snapshot` | **读取每链接体检摘要 + 三本档案 + 记录与计划** | 可选查询参数：`?shop=店铺名&flag=big_loss_7d&localCategory=stop&minAd=50&limit=50` |
 | `GET /api/rows` | **查询原始逐日利润明细** | 可选查询参数：`?linkId=链接ID&shop=店铺&from=2026-12-01&to=2026-12-08&limit=500` |
 | `GET /api/presets` | **读取全部预设分析方案、操盘习惯本、纠偏记录与实战画像** | 返回 `activePreset`, `presets[]`, `habits[]`, `feedback[]`, `actionStats` |
-| `GET /api/diagnosis` | 查看当前已推回的外部诊断结果 | 返回 `diagnosis` 对象 |
+| `GET /api/diagnosis` | 查看最新外部诊断和已存报告编号 | 返回 `diagnosis` 与 `historyIds`。旧客户端仍可只读 `diagnosis`。 |
+| `GET /api/diagnosis?report=<historyId>` | 读取一份在本机服务留存的报告 | 返回 `report`，含来源、完成时间、报表与方案、覆盖数和逐链接证据。 |
 | `POST /api/diagnosis` | **推回分类诊断结果（看板直接渲染卡片）** | 见下方 JSON 格式 |
 | `GET /api/proposals` | 查看待确认的规则优化与调整计划提议 | 加 `?all=1` 可含已处理项 |
 | `POST /api/proposals` | **推回规则/习惯修改建议单或调整计划提议** | 见下方 JSON 格式（绝不自动覆盖用户设置，由用户在看板勾选应用） |
@@ -85,6 +87,8 @@ WorkBuddy 和 DeepSeek Harness 已通过桌面任务回传验证。豆包工作�
 ```
 
 `scopeKey` 对应这次导入的报表、方案和筛选范围。插件自动加载匹配的诊断。`digests[].review` 给出已有待办、观察、复查恶化等状态和当前可引用的证据。`focus` 可取 `sales_ad`（查成交与推广费）、`adjustment`（查调整后走势）、`stability`（查成交稳定性）、`observe`（继续观察）。`habitId` 填实际用到的已保存习惯 ID，或留空。
+
+直接推送时，带上稳定的 `agent` 名称和本次快照的 `analysisVersion`。可自定字符串 `id`，网络重试沿用同一 `id`。同一来源、范围与 ID 只保存首次提交的报告，重新分析使用新 ID。服务把各来源的进行中任务存于 `analysis-runs.json`，完整报告存于数据目录的 `reports/`。插件依照 `historyIds` 补收关页期间的报告，并在本机数据库保存网页版和接口 AI 的报告。默认比较同一范围，每来源、每链接计最近一次有效判断。具体留存、归档与跨报表查看方式见[插件安装说明](../插件安装说明.md)。
 
 `digests[].roi` 是 `scope.fromDate` 至 `scope.toDate` 的平衡投产，仅作盈亏参考。平台日限额、实际投产和出价目标需要在投放后台核对。金额、阈值、走势说明由插件从当前报表和方案生成。
 
