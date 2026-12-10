@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.9.0
+ *  版本：3.9.1
  */
 "use strict";
 
@@ -730,9 +730,7 @@ function impOpenTable(fileName, rows, sheetName, auto){
   let map = (saved && saved.map) ? Object.assign({}, saved.map) : impGuessMap(t.head);
   Object.keys(map).forEach(k => { const i = map[k]; if (!(i >= 0 && i < t.head.length)) delete map[k]; });
   impState = { fileName: fileName || "表格", sheetName: sheetName || "", rows, hIdx, head: t.head, body: t.body, map, remembered: !!(saved && saved.map) };
-  const reviewFields = ["日期", "店铺款式编码", "商品销售数据-商品销售金额(扣退)", "利润-其中：推广费", "利润-经营利润"];
-  const useSaved = viewMode === "today" ? reviewFields.every(field => map[field] >= 0) : auto;
-  if (useSaved && impState.remembered){ impCommit(); return; }
+  if (auto && impState.remembered){ impCommit(); return; }
   impRender();
   $("impModal").classList.add("show");
 }
@@ -1418,7 +1416,7 @@ function computeFiltered(){
       if(f.type==="values"){ if(!f.vals.has(r[c]||"")) return false; }
       else if(f.type==="text"){ if(String(r[c]||"").toLowerCase().indexOf(f.text)<0) return false; }
       else if(f.type==="num"){ const n=toNum(r[c]); if(isNaN(n)||!numMatch(f,n)) return false; }
-      else if(f.type==="daterange"){ const v=r[c]||""; if(!v||v<f.a||v>f.b) return false; }
+      else if(f.type==="daterange"){ const v=String(r[c]||"").slice(0,10); if(!v||v<f.a||v>f.b) return false; }
     }
     return true;
   });
@@ -1462,7 +1460,7 @@ function rowsInPeriod(a,b){
       if(f.type==="values"){ if(!f.vals.has(r[c]||"")) return false; }
       else if(f.type==="text"){ if(String(r[c]||"").toLowerCase().indexOf(f.text)<0) return false; }
       else if(f.type==="num"){ const n=toNum(r[c]); if(isNaN(n)||!numMatch(f,n)) return false; }
-      else if(f.type==="daterange"){ const v=r[c]||""; if(!v||v<f.a||v>f.b) return false; }
+      else if(f.type==="daterange"){ const v=String(r[c]||"").slice(0,10); if(!v||v<f.a||v>f.b) return false; }
     }
     return true;
   });
@@ -1737,7 +1735,7 @@ function filterBaseRows(excludeCol){
       if(f.type==="values"){ if(!f.vals.has(r[c]||"")) return false; }
       else if(f.type==="text"){ if(String(r[c]||"").toLowerCase().indexOf(f.text)<0) return false; }
       else if(f.type==="num"){ const n=toNum(r[c]); if(isNaN(n)||!numMatch(f,n)) return false; }
-      else if(f.type==="daterange"){ const v=r[c]||""; if(!v||v<f.a||v>f.b) return false; }
+      else if(f.type==="daterange"){ const v=String(r[c]||"").slice(0,10); if(!v||v<f.a||v>f.b) return false; }
     }
     return true;
   });
@@ -4765,7 +4763,7 @@ el("lgFile").addEventListener("change",e=>{
 const __switchView=switchView;
 switchView=function(v){
   const aw=el("aiWrap");
-  if(v==="ai"||v==="today"){
+  if(v==="ai"){
     viewMode=v;
     paintTopbarMode(v);
     paintViewTabs(v);
@@ -4864,6 +4862,17 @@ window.__board={
   effect:effect,
   verdict:verdict,
   openLink:id=>openRecPanel(id),
+  openLinkDetails:(ids,scope)=>{
+    const wanted=new Set(ids.map(norm)), values=new Set();
+    for(const row of ROWS){
+      const id=row["店铺款式编码"];
+      if(wanted.has(norm(id))) values.add(id);
+    }
+    colFilters={"店铺款式编码":{type:"values",vals:values},"日期":{type:"daterange",a:scope.fromDate,b:scope.toDate}};
+    if(scope.shops.length) colFilters["店铺名称"]={type:"values",vals:new Set(scope.shops)};
+    searchText=""; el("searchInput").value=""; page=1;
+    switchView("detail"); render(); el("tableWrap").scrollTop=0;
+  },
   openNewPlan:pre=>openForm(pre||{},"plan"),
   addPlanDirect:(data,extra)=>{ const it=planAdd(data,extra); renderPlanList(); return it; },
   openPlans:()=>openPlans(),

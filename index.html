@@ -975,10 +975,9 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-10 · 扩展新增今日待处理、严重亏损滚动提醒、报表依据与观察复查">v3.9.0</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-10 · 默认打开明细，顶部轮播严重亏损链接">v3.9.1</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
-    <button type="button" class="vtab hidden" id="tabToday" data-view="today" role="tab" aria-selected="false">今日待处理</button>
     <button type="button" class="vtab on" data-view="detail" role="tab" aria-selected="true">📋 明细</button>
     <button type="button" class="vtab" data-view="sum" role="tab" aria-selected="false">📊 汇总</button>
     <button type="button" class="vtab" data-view="ledger" role="tab" aria-selected="false">🗂 付费调整记录<span id="ledgerCnt" class="vcount">0</span></button>
@@ -997,7 +996,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 </div>
 
 <div id="lossTicker" class="hidden" role="region" aria-label="严重亏损提醒">
-  <button type="button" id="lossCount" title="查看当前分析范围内全部严重亏损链接"></button>
+  <button type="button" id="lossCount" title="在明细中查看当前范围的严重亏损链接"></button>
   <button type="button" id="lossStory" title="查看该链接的趋势与调整记录"></button>
   <button type="button" id="lossPause" aria-pressed="false">暂停轮播</button>
 </div>
@@ -1981,9 +1980,7 @@ function impOpenTable(fileName, rows, sheetName, auto){
   let map = (saved && saved.map) ? Object.assign({}, saved.map) : impGuessMap(t.head);
   Object.keys(map).forEach(k => { const i = map[k]; if (!(i >= 0 && i < t.head.length)) delete map[k]; });
   impState = { fileName: fileName || "表格", sheetName: sheetName || "", rows, hIdx, head: t.head, body: t.body, map, remembered: !!(saved && saved.map) };
-  const reviewFields = ["日期", "店铺款式编码", "商品销售数据-商品销售金额(扣退)", "利润-其中：推广费", "利润-经营利润"];
-  const useSaved = viewMode === "today" ? reviewFields.every(field => map[field] >= 0) : auto;
-  if (useSaved && impState.remembered){ impCommit(); return; }
+  if (auto && impState.remembered){ impCommit(); return; }
   impRender();
   $("impModal").classList.add("show");
 }
@@ -2669,7 +2666,7 @@ function computeFiltered(){
       if(f.type==="values"){ if(!f.vals.has(r[c]||"")) return false; }
       else if(f.type==="text"){ if(String(r[c]||"").toLowerCase().indexOf(f.text)<0) return false; }
       else if(f.type==="num"){ const n=toNum(r[c]); if(isNaN(n)||!numMatch(f,n)) return false; }
-      else if(f.type==="daterange"){ const v=r[c]||""; if(!v||v<f.a||v>f.b) return false; }
+      else if(f.type==="daterange"){ const v=String(r[c]||"").slice(0,10); if(!v||v<f.a||v>f.b) return false; }
     }
     return true;
   });
@@ -2713,7 +2710,7 @@ function rowsInPeriod(a,b){
       if(f.type==="values"){ if(!f.vals.has(r[c]||"")) return false; }
       else if(f.type==="text"){ if(String(r[c]||"").toLowerCase().indexOf(f.text)<0) return false; }
       else if(f.type==="num"){ const n=toNum(r[c]); if(isNaN(n)||!numMatch(f,n)) return false; }
-      else if(f.type==="daterange"){ const v=r[c]||""; if(!v||v<f.a||v>f.b) return false; }
+      else if(f.type==="daterange"){ const v=String(r[c]||"").slice(0,10); if(!v||v<f.a||v>f.b) return false; }
     }
     return true;
   });
@@ -2988,7 +2985,7 @@ function filterBaseRows(excludeCol){
       if(f.type==="values"){ if(!f.vals.has(r[c]||"")) return false; }
       else if(f.type==="text"){ if(String(r[c]||"").toLowerCase().indexOf(f.text)<0) return false; }
       else if(f.type==="num"){ const n=toNum(r[c]); if(isNaN(n)||!numMatch(f,n)) return false; }
-      else if(f.type==="daterange"){ const v=r[c]||""; if(!v||v<f.a||v>f.b) return false; }
+      else if(f.type==="daterange"){ const v=String(r[c]||"").slice(0,10); if(!v||v<f.a||v>f.b) return false; }
     }
     return true;
   });
@@ -6016,7 +6013,7 @@ el("lgFile").addEventListener("change",e=>{
 const __switchView=switchView;
 switchView=function(v){
   const aw=el("aiWrap");
-  if(v==="ai"||v==="today"){
+  if(v==="ai"){
     viewMode=v;
     paintTopbarMode(v);
     paintViewTabs(v);
@@ -6115,6 +6112,17 @@ window.__board={
   effect:effect,
   verdict:verdict,
   openLink:id=>openRecPanel(id),
+  openLinkDetails:(ids,scope)=>{
+    const wanted=new Set(ids.map(norm)), values=new Set();
+    for(const row of ROWS){
+      const id=row["店铺款式编码"];
+      if(wanted.has(norm(id))) values.add(id);
+    }
+    colFilters={"店铺款式编码":{type:"values",vals:values},"日期":{type:"daterange",a:scope.fromDate,b:scope.toDate}};
+    if(scope.shops.length) colFilters["店铺名称"]={type:"values",vals:new Set(scope.shops)};
+    searchText=""; el("searchInput").value=""; page=1;
+    switchView("detail"); render(); el("tableWrap").scrollTop=0;
+  },
   openNewPlan:pre=>openForm(pre||{},"plan"),
   addPlanDirect:(data,extra)=>{ const it=planAdd(data,extra); renderPlanList(); return it; },
   openPlans:()=>openPlans(),

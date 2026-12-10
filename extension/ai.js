@@ -51,9 +51,6 @@
     digestMap: new Map(),
     actionStats: null,
     observations: {},
-    reviewEntries: [],
-    todayFilter: "attention",
-    todayPage: 0,
     revision: 0,
     /* 当前诊断的来源、时间、方案与逐链接分类。 */
     activeResult: null,
@@ -240,20 +237,7 @@
 #lossTicker #lossCount{font-weight:650;color:var(--neg);flex:none}
 #lossTicker #lossStory{text-align:left;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #lossTicker #lossPause{color:var(--text2);font-size:var(--fs-xs);flex:none}
-.today-scroll{overflow:auto;min-height:0;flex:1;padding:22px clamp(12px,3vw,42px) 32px}
-.today-content{max-width:1120px;margin:0 auto}
-.today-head,.today-tools,.today-actions,.today-filterbar,.today-cardhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.today-head,.today-cardhead{justify-content:space-between}.today-head h2{margin:0;font-size:var(--fs-xl)}
-.today-scope,.today-meta{color:var(--text2);font-size:var(--fs-sm);margin:5px 0;overflow-wrap:anywhere}
-.today-filterbar{padding:13px 0;border-bottom:1px solid var(--border);margin-bottom:12px}
-.today-list{display:grid;gap:10px}.today-card{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:14px 16px;min-width:0}
-.today-card h3{font-size:var(--fs-lg);margin:0;overflow-wrap:anywhere}.today-status{color:var(--accent);font-size:var(--fs-sm)}
-.today-card[data-severe="true"] .today-status{color:var(--neg)}
-.today-card p,.today-card details{margin:6px 0;font-size:var(--fs-md);line-height:1.55;overflow-wrap:anywhere}
-.today-card p b,.today-card summary{color:var(--text2);font-weight:550}.today-card summary{cursor:pointer}
-.today-card details ul{padding-inline-start:1.35em;margin:6px 0}
-.today-actions{margin-top:12px}.today-ref{font-variant-numeric:tabular-nums}.today-pages{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:14px}
-@media(max-width:600px){#lossTicker{gap:5px;padding:5px 9px}.today-scroll{padding-top:12px}.today-card{padding:12px}.today-head{align-items:flex-start}}
+@media(max-width:600px){#lossTicker{gap:5px;padding:5px 9px}}
 .ai-ctrl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 22px 10px;padding:11px 15px;border:1px solid var(--border);border-radius:16px;background:color-mix(in srgb,var(--panel) 88%,transparent);box-shadow:0 4px 16px rgba(25,35,50,.035);font-size:var(--fs-sm);color:var(--text2);flex-shrink:0}
 .ai-ctrl select,.ai-ctrl input[type="text"]{background:var(--panel);border:1px solid var(--border2);border-radius:10px;padding:5px 9px;color:var(--text);font-size:var(--fs-sm);outline:none}
 .ai-ctrl select:focus,.ai-ctrl input[type="text"]:focus{border-color:var(--accent)}
@@ -422,8 +406,6 @@
   }
 
   let reviews = new Map();
-  const filters = { attention: "优先查看", unhandled: "连续亏损且还没处理", afterAdjustmentWorse: "调整后仍在恶化",
-    stable: "稳定盈利、值得跟进", watching: "观察中", pending: "已有待办", severe: "严重亏损" };
   function observationKey(d) {
     return core.observationKey(d, state.scope, activePreset());
   }
@@ -476,69 +458,6 @@
     board.addPlanDirect(reviewTask(d, r), { src: "ai", reviewTask: true });
     return true;
   }
-  async function setObservation(d, baseline) {
-    const key = observationKey(d);
-    try {
-      await navigator.locks.request(WATCH_KEY, async () => {
-        const saved = (await chrome.storage.local.get(WATCH_KEY))[WATCH_KEY] || {};
-        if (baseline) saved[key] = {...baseline, at:Date.now()}; else delete saved[key];
-        await chrome.storage.local.set({ [WATCH_KEY]: saved });
-        state.observations = saved;
-      });
-      renderView();
-      scheduleBridgePush("observation");
-      toast(baseline ? "已加入观察，下次报表更新时自动复查" : "已结束手动观察", {kind:"ok"});
-    } catch (_) { toast("观察状态保存失败，请重试", {kind:"err"}); }
-  }
-  function todayCard({d, r}) {
-    const id = esc(d.linkId), observed = r.hasWatch && state.observations[r.baseline.key], dg = diagForDigest(d);
-    const status = r.escalated ? r.escalationLabel : r.pending ? "已有待办" : r.watching ? "继续观察" : d.afterAdjustmentWorse ? "调整后仍在恶化" : r.severe ? "触及亏损线" : r.stable ? "稳定盈利" : core.CAT_MAP[dg.category].short;
-    const history = d.latestRecordDate ? `最近调整 ${esc(d.latestRecordDate)}` : "暂无调整记录";
-    const days = d.dailySeries.slice(-3).filter(day => day.hasRow).map(day => `${esc(day.date)}　${fmtMoney(day.prof)}`).join("　·　");
-    return `<article class="today-card" data-review-link="${id}" data-severe="${r.severe}">
-      <div class="today-cardhead"><h3>${esc(d.title)}</h3><span class="today-status">${esc(status)}</span></div>
-      <div class="today-meta">${esc(d.shops.join("、") || "店铺未提供")} · 链接 ${id} <span class="cpy" data-cpy="${id}" title="复制链接 ID">⧉</span> · ${history}</div>
-      <p><b>入选依据　</b>${esc(dg.reason)}</p>
-      <p class="today-ref"><b>报表参考　</b>${esc(r.reference)}</p>
-      <p><b>建议先查　</b>${esc(r.action)}</p>
-      ${r.habit ? `<p><b>已保存的操盘习惯　</b>${esc(r.habit.text)}</p>` : ""}
-      ${observed ? `<div class="today-meta">观察起点 ${esc(observed.date)} · 本次复查数据截至 ${esc(state.scope.toDate)}</div>` : ""}
-      <details><summary>查看数据依据</summary><p>分类来源　${esc(reviewSource(d))} · 方案　${esc(activePreset().name)}</p>
-      <ul>${r.facts.map(f => `<li>${esc(f)}</li>`).join("")}</ul>
-      ${days ? `<p>最近报表日经营利润　${days}</p>` : ""}<p>扣退成交额 ${fmtMoney(d.totalAmount)} · 推广费 ${fmtMoney(d.totalAd)} · 经营利润 ${fmtMoney(d.totalProfit)}</p>
-      <p>平衡投产按区间扣退成交额 ÷（推广费 + 经营利润）折算。平台实际投产需在投放后台核对。</p></details>
-      <div class="today-actions"><button type="button" class="btn primary" data-ai-act="openDrawer" data-link="${id}">查看趋势与记录</button>
-      <button type="button" class="btn" data-today-action="${r.pending ? "plans" : "add"}">${r.pending ? "查看待办" : "加入待办"}</button>
-      <button type="button" class="btn" data-today-action="${observed && !r.escalated ? "unwatch" : "watch"}">${observed && !r.escalated ? "结束观察" : "继续观察"}</button></div></article>`;
-  }
-  function renderToday(wrap, entries) {
-    const scope = state.scope, hasRows = board.getRows().length > 0;
-    const match = (entry, key) => key === "afterAdjustmentWorse" ? entry.d.afterAdjustmentWorse : entry.r[key];
-    const visible = entries.filter(entry => match(entry, state.todayFilter));
-    const pageSize = 20, pages = Math.max(1, Math.ceil(visible.length / pageSize));
-    state.todayPage = Math.min(Math.max(0, state.todayPage), pages - 1);
-    const buttons = Object.entries(filters).filter(([k]) => k !== "severe" || lossEntries.length || k === state.todayFilter).map(([k,label]) => {
-      const on = k === state.todayFilter;
-      return `<button type="button" data-today-filter="${k}" class="btn${on ? " on" : ""}" aria-pressed="${on}">${label} ${entries.filter(e => match(e,k)).length}</button>`;
-    }).join("");
-    const empty = !hasRows ? "导入利润表或从聚水潭抓取数据后，即可查看需要跟进的链接。" : !scope.toDate ? "当前范围没有可识别的链接与报表日期。" : "当前条件下没有待查看的链接。";
-    const list = visible.slice(state.todayPage * pageSize, (state.todayPage + 1) * pageSize).map(todayCard).join("");
-    const oldScroll = wrap.querySelector(".today-scroll")?.scrollTop || 0;
-    wrap.innerHTML = `<div class="today-scroll"><div class="today-content"><div class="today-head"><div><h2>今日优先查看</h2>
-      <p class="today-scope">${scope.toDate ? `报表 ${esc(scope.fromDate)} 至 ${esc(scope.toDate)} · ` : ""}${esc(activePreset().name)} · ${esc(state.shops.size ? [...state.shops].join("、") : "全部店铺")}</p></div>
-      <div class="today-tools">${pendingDiagnosis() ? '<button class="btn" data-ai-act="loadExtDiag">查看 Agent 诊断</button>' : ""}
-      ${state.extProposals.length ? `<button class="btn" data-ai-act="openProposals">审核建议 ${state.extProposals.length}</button>` : ""}
-      ${entries.length && configuredAi(state.aiCfg) ? `<button class="btn" data-ai-act="${state.running ? "cancelAi" : "runAi"}">${state.running ? "取消分析" : "按我的习惯分析"}</button>` : ""}
-      <button type="button" class="btn" data-today-action="expert">诊断与方案</button></div></div>
-      ${hasRows ? `<div class="today-filterbar">${buttons}</div>` : ""}
-      ${scope.reportDays < scope.windowDays ? `<p class="today-scope">区间内有 ${scope.reportDays} 天报表，累计亏损线按已覆盖的完整周期判断。</p>` : ""}
-      ${scope.incompleteCount ? `<p class="today-scope">${scope.incompleteCount} 条链接缺少有效的扣退成交额、推广费或经营利润，待补齐报表后再判断。</p>` : ""}
-      ${scope.skippedCount ? `<p class="today-scope">当前方案已过滤 ${scope.skippedCount} 条未达纳入条件的链接。</p>` : ""}
-      <div class="today-list">${list || `<div class="ai-empty">${empty}${!hasRows ? '<div><button class="btn primary" type="button" data-today-action="import">导入利润表</button></div>' : ""}</div>`}</div>
-      ${pages > 1 ? `<div class="today-pages"><button class="btn" data-today-page="-1" ${!state.todayPage ? "disabled" : ""}>上一页</button>${state.todayPage + 1} / ${pages}<button class="btn" data-today-page="1" ${state.todayPage + 1 >= pages ? "disabled" : ""}>下一页</button></div>` : ""}</div></div>`;
-    wrap.firstElementChild.scrollTop = oldScroll;
-  }
-
   function updateTabBadge() {
     var badge = $("aiBadge");
     if (!badge) return;
@@ -552,10 +471,8 @@
     var wrap = $("aiWrap");
     if (!wrap || !state.profile) return;
     recomputeDigests();
-    const entries = reviewRows();
-    state.reviewEntries = entries;
-    updateLossTicker(entries);
-    if (board.getView() === "today") { renderToday(wrap, entries); updateTabBadge(); return; }
+    updateLossTicker(reviewRows());
+    updateTabBadge();
     if (board.getView() !== "ai") return;
 
     var preset = activePreset();
@@ -693,7 +610,6 @@
       summaryHtml +
       '<div class="ai-body" id="aiBody">' + bodyHtml + "</div>";
 
-    updateTabBadge();
   }
 
   function renderCard(d) {
@@ -1768,7 +1684,7 @@
     }
 
     updateTabBadge();
-    if (changed && board && ["ai", "today"].includes(board.getView())) renderView();
+    if (changed && board && board.getView() === "ai") renderView();
     else updateBridgeDot();
 
     return {
@@ -1813,8 +1729,7 @@
     if (!wrap) return;
 
     $("lossCount").onclick = () => {
-      state.todayFilter = "severe"; state.todayPage = 0; board.switchView("today");
-      wrap.firstElementChild.scrollTop = 0;
+      if (lossEntries.length) board.openLinkDetails(lossEntries.map(({d}) => d.linkId), state.scope);
     };
     $("lossStory").onclick = () => { if ($("lossStory").dataset.link) board.openLink($("lossStory").dataset.link); };
     $("lossPause").onclick = () => {
@@ -1833,27 +1748,6 @@
     });
 
     wrap.addEventListener("click", function (e) {
-      const filter = e.target.closest("[data-today-filter]"), page = e.target.closest("[data-today-page]");
-      if (filter || page) {
-        if (filter) { state.todayFilter = filter.dataset.todayFilter; state.todayPage = 0; }
-        else state.todayPage += Number(page.dataset.todayPage);
-        renderToday(wrap, state.reviewEntries); wrap.firstElementChild.scrollTop = 0;
-        if (filter) wrap.querySelector(`[data-today-filter="${state.todayFilter}"]`)?.focus({preventScroll:true});
-        return;
-      }
-      const button = e.target.closest("[data-today-action]");
-      if (button) {
-        const action = button.dataset.todayAction;
-        if (action === "expert") { board.switchView("ai"); return; }
-        if (action === "import") { $("btnImport").click(); return; }
-        if (action === "plans") { board.openPlans(); return; }
-        const id = button.closest("[data-review-link]").dataset.reviewLink.toLowerCase();
-        const d = state.digestMap.get(id), r = reviews.get(id);
-        if (!d || !r) return;
-        if (action === "add" && addReviewTask(d,r)) toast("已加入核查待办", {kind:"ok"});
-        if (action === "watch" || action === "unwatch") setObservation(d, action === "watch" ? r.baseline : null);
-        return;
-      }
       var img = e.target.closest("[data-ai-img]");
       if (img) { board.showLightbox(img.dataset.aiImg); return; }
 
@@ -1973,7 +1867,7 @@
 
     /* 响应主页面视图切换 & 数据变更 */
     window.addEventListener("board:view", function (e) {
-      if (e && e.detail && ["ai", "today"].includes(e.detail.view)) {
+      if (e?.detail?.view === "ai") {
         renderView();
         pollBridge(false);
       }
@@ -2008,8 +1902,7 @@
     if (brR && brR.ok) state.bridgeCfg = brR.cfg;
 
     bindEvents();
-    $("tabToday").classList.remove("hidden");
-    if (board.getView() === "detail") board.switchView("today"); else renderView();
+    renderView();
     if (board.getRows().length) scheduleBridgePush("restore");
 
     /* 初次探测本地 Bridge 状态；如开启自动轮询则温和巡检 */

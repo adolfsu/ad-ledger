@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "投放利润看板",
-  "version": "3.9.0",
+  "version": "3.9.1",
   "description": "付费投放调整记录 + 利润联动看板，支持 AI 分类诊断、本地 Agent 接口、坚果云 WebDAV 云同步与聚水潭一键抓取。",
   "permissions": [
     "storage",
