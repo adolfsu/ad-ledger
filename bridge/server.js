@@ -120,7 +120,7 @@ function getHealthSummary() {
   return {
     ok: true,
     app: "adledger-bridge",
-    version: "1.2.0", reportHistory: true,
+    version: "1.2.1", reportHistory: true, reportFigures:true,
     startedAt,
     host: HOST,
     port: PORT,
@@ -426,7 +426,9 @@ async function handleRequest(req, res) {
 }
 
 function startServer(port, host) {
-  history.archive(readJson(FILES.diagnosis, null), readJson(FILES.snapshot, null));
+  const snapshot = readJson(FILES.snapshot,null);
+  history.archive(readJson(FILES.diagnosis, null),snapshot);
+  history.upgradeFigures(snapshot,writeJson,() => readJson(FILES.rows,null));
   const srv = http.createServer(handleRequest);
   return new Promise((resolve, reject) => {
     srv.on("error", reject);

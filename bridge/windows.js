@@ -94,7 +94,7 @@ async function setup() {
   let online=await check();
   const registered = registeredBridgeNode();
   const serviceNode = fs.existsSync(registered) ? registered : nodePath;
-  if (online && online.reportHistory !== true) {
+  if (online && online.reportFigures !== true) {
     let stopped = false;
     try { stopped = stopPreviousBridge(online); } catch { /* 无法核实进程时由使用者重开服务。 */ }
     if (!stopped) throw Error("请在运行旧看板接口的「AdLedger Local Agent Bridge」窗口按 Ctrl+C，然后从原安装目录重新运行「启用本机Agent.cmd」。若服务随登录启动，可在更新原连接包后注销并重新登录 Windows。");
@@ -113,10 +113,10 @@ async function setup() {
   if(!online) {
     wakeInstalledBridge(serviceNode);
     let ready=false;
-    for(let i=0;i<25 && !ready;i++){await delay(300);ready=(await check())?.reportHistory === true;}
+    for(let i=0;i<25 && !ready;i++){await delay(300);ready=(await check())?.reportFigures === true;}
     if(!ready)throw Error("登录启动项已创建，但服务尚未就绪。请用「启动本地AI接口.bat」查看启动信息。");
   }
-  if (serviceOnly) { console.log("看板服务已支持多来源报告。"); return; }
+  if (serviceOnly) { console.log("看板服务已支持多来源报告和经营数据留存。"); return; }
   const mcp=path.join(__dirname,"mcp.js");
   const mcpFile=path.join(configDir,"mcp.json");
   fs.writeFileSync(mcpFile,JSON.stringify({mcpServers:{ledger_board:{command:serviceNode,args:[mcp]}}},null,2)+"\n");

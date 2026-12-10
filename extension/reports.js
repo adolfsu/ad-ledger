@@ -9,9 +9,58 @@
     const key = name.toLowerCase().replace(/\s/g, "");
     return Object.hasOwn(aliases, key) ? aliases[key] : name || "本地 Agent";
   }
+  function scopeParts(key) {
+    try { const parts = JSON.parse(key); return Array.isArray(parts) ? parts : []; }
+    catch { return []; }
+  }
   function legacyTable(scopeKey) {
-    try { const [table] = JSON.parse(scopeKey); return typeof table === "string" ? table.split(/#\d{10,}#\d+#/)[0] : ""; }
-    catch { return ""; }
+    const [table] = scopeParts(scopeKey);
+    return typeof table === "string" ? table.split(/#\d{10,}#\d+#/)[0] : "";
+  }
+  function reportShops(report) {
+    if (Array.isArray(report.shops) && report.shops.length) return report.shops;
+    // 旧缓存在切换报表后可能只剩范围标记，其中仍保存了诊断时选择的店铺。
+    const shops = scopeParts(report.scopeKey)[4];
+    return Array.isArray(shops) && shops.every(shop => typeof shop === "string") ? shops : [];
+  }
+  const linkKey = id => String(id ?? "").trim().toLowerCase();
+  function tableFingerprint(meta, rows) {
+    if (!rows?.length) return "empty";
+    const identity = row => row ? row["日期"] + "|" + row["店铺款式编码"] : "";
+    return [meta?.name,meta?.at,rows.length,identity(rows[0]),identity(rows.at(-1))].join("#");
+  }
+  function figures(d, scope) {
+    if (!scope?.fromDate || !scope.toDate || !d || ![d.totalAmount,d.totalAd,d.totalProfit].every(Number.isFinite)) return null;
+    return { fromDate:scope.fromDate, toDate:scope.toDate, windowDays:scope.windowDays, reportDays:scope.reportDays, shops:d.shops || [],
+      totalAmount:d.totalAmount, totalAd:d.totalAd, totalProfit:d.totalProfit, profitRate:d.profitRate, roi:d.roi,
+      profit1d:d.lastDataDate === scope.toDate ? d.profit1d : null, profit3d:d.covers3d ? d.profit3d : null, profit7d:d.covers7d ? d.profit7d : null,
+      daily:(d.dailySeries || []).filter(day => day.date).map(day => day.hasRow ? {date:day.date,amt:day.amt,ad:day.ad,prof:day.prof,pr:day.pr} : {date:day.date}) };
+  }
+  // 同一张原表在多个来源之间共用区间汇总。查看经营数据时也纳入没有推广费或未达诊断门槛的链接。
+  function tableLookup(rows, fingerprint, tableName) {
+    const scopes = new Map();
+    function period(shops = [], days = 7) {
+      const key = JSON.stringify([[...shops].sort(), days]);
+      if (scopes.has(key)) return scopes.get(key);
+      const {scope,digests} = core.buildLinkDigests(rows, [], [], {shops,days,preset:{includeNoAd:true}});
+      const byId = new Map(digests.map(d => [linkKey(d.linkId), figures(d,scope)]));
+      const ids = new Map(), wanted = new Set(shops);
+      for (const row of rows) {
+        const id = row["店铺款式编码"];
+        if (id && (!wanted.size || wanted.has(row["店铺名称"] || ""))) ids.set(linkKey(id), String(id).trim());
+      }
+      const data = {scope,byId,ids,shops,tableName};
+      if (scopes.size >= 6) scopes.delete(scopes.keys().next().value);
+      scopes.set(key,data); return data;
+    }
+    function original(report) {
+      const parts = scopeParts(report.scopeKey);
+      if (parts[0] !== fingerprint || !Number.isInteger(parts[3]) || parts[3] < 0 || !Array.isArray(parts[4])) return null;
+      const data = period(parts[4],parts[3]);
+      if ((report.fromDate && report.fromDate !== data.scope.fromDate) || (report.toDate && report.toDate !== data.scope.toDate)) return null;
+      return data.byId;
+    }
+    return {period, original};
   }
   function freeze(raw, snapshot) {
     const source = raw.agent === "手动导入的 AI 回复" ? "web_ai" : raw.source || "external_agent";
@@ -35,14 +84,14 @@
       if (d?.shops && d.dailySeries && d.pendingPlans && context.activePreset?.thresholds) {
         review = core.reviewLink(d, context.scope, context.activePreset, item, context.aiProfile?.habits || [], null);
       }
-      unique.set(id, { ...item, title: d?.title || "", shop: d?.shop || "", human: !!value._userFixed,
+      unique.set(id, { ...item, title: d?.title || "", shop: d?.shop || "", human: !!value._userFixed, figures:figures(d,context?.scope),
         reason: review?.selectedFacts.join("") || review?.reason || "", selectedEvidence: !!review?.selectedFacts.length, action: review?.action || core.REVIEW_FOCUS[item.focus] || "",
         reference: review?.reference || "", habit: review?.habit?.text || "", ruleCategory: review?.category || "" });
     }
     return { key, stamp, id: String(raw.id || ""), source, sourceKey, provider, agent, at, scopeKey, presetId: raw.presetId || context?.activePreset?.id || "", analysisVersion: raw.analysisVersion || "",
       tableName: context?.meta?.name || legacyTable(scopeKey), presetName: context?.activePreset?.name || raw.presetId || "",
-      fromDate: context?.scope?.fromDate || "", toDate: context?.scope?.toDate || "", shops: context?.scope?.shops || [],
-      total: context ? digests.size : null, count: unique.size, items: [...unique.values()] };
+      fromDate: context?.scope?.fromDate || "", toDate: context?.scope?.toDate || "", shops: context?.scope?.shops || reportShops(raw),
+      total: context ? digests.size : null, count: unique.size, figureCount:[...unique.values()].filter(it => it.figures).length, items: [...unique.values()] };
   }
   function groupKey(report) { return report.scopeKey || "unscoped:" + report.key; }
   function newest(a, b) { return b.at - a.at || b.key.localeCompare(a.key); }
@@ -66,7 +115,7 @@
     }
     return [...products.values()].sort((a, b) => (b.counts.stop || 0) - (a.counts.stop || 0) || Object.keys(b.counts).length - Object.keys(a.counts).length || a.linkId.localeCompare(b.linkId));
   }
-  const api = { kinds, agentName, freeze, groupKey, newest, compareProducts };
+  const api = { kinds, agentName, freeze, groupKey, newest, compareProducts, linkKey, figures, tableLookup, tableFingerprint, reportShops };
   if (typeof module !== "undefined") module.exports = api;
   else root.__reports = api;
 })(globalThis);

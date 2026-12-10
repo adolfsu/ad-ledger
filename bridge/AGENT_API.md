@@ -22,7 +22,7 @@
 
 四个客户端均已通过用户端连接验证。不同客户端对同一报表独立分析，并行提交时各自续跑。同一客户端在报表和分析依据相同时可复用自己的完成记录。要保存该来源的新判断，发送“重新分析投放链接”。
 
-原位升级时保留原安装目录和数据文件。仅更新服务可运行 `node bridge/windows.js --service-only`。安装程序会核对旧服务的回环端口、数据目录、进程、Node 和脚本路径，升级后用 `GET /api/health` 核实 `reportHistory` 为 `true`。
+原位升级时保留原安装目录和数据文件。仅更新服务可运行 `node bridge/windows.js --service-only`。安装程序会核对旧服务的回环端口、数据目录、进程、Node 和脚本路径，升级后用 `GET /api/health` 核实 `reportHistory` 和 `reportFigures` 为 `true`。
 
 连接程序使用所在目录的 `bridge/data/` 保存已同步的报表。服务暂时离线时，浏览器保留最近一次待传报表，恢复后补传。浏览器完全退出期间，Agent 可使用最后一次已同步的报表，工具会给出其名称、统计区间和同步时间。若要取消登录启动，可在 `shell:startup` 中移除 `AdLedger Agent.lnk`。
 
@@ -49,7 +49,7 @@
 | `GET /api/rows` | **查询原始逐日利润明细** | 可选查询参数：`?linkId=链接ID&shop=店铺&from=2026-12-01&to=2026-12-08&limit=500` |
 | `GET /api/presets` | **读取全部预设分析方案、操盘习惯本、纠偏记录与实战画像** | 返回 `activePreset`, `presets[]`, `habits[]`, `feedback[]`, `actionStats` |
 | `GET /api/diagnosis` | 查看最新外部诊断和已存报告编号 | 返回 `diagnosis` 与 `historyIds`。旧客户端仍可只读 `diagnosis`。 |
-| `GET /api/diagnosis?report=<historyId>` | 读取一份在本机服务留存的报告 | 返回 `report`，含来源、完成时间、报表与方案、覆盖数和逐链接证据。 |
+| `GET /api/diagnosis?report=<historyId>` | 读取一份在本机服务留存的报告 | 返回 `report`，含来源、完成时间、报表与方案、覆盖数和逐链接证据。`items[].figures` 保存可匹配原表的区间小计、日期与最近最多 14 天的逐日金额。 |
 | `POST /api/diagnosis` | **推回分类诊断结果（看板直接渲染卡片）** | 见下方 JSON 格式 |
 | `GET /api/proposals` | 查看待确认的规则优化与调整计划提议 | 加 `?all=1` 可含已处理项 |
 | `POST /api/proposals` | **推回规则/习惯修改建议单或调整计划提议** | 见下方 JSON 格式（绝不自动覆盖用户设置，由用户在看板勾选应用） |

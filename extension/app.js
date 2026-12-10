@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.12.0
+ *  版本：3.12.1
  */
 "use strict";
 
@@ -2348,7 +2348,7 @@ function vFrameRows(){
   if(f.kind==="cell") rows=rows.filter(r=>(r[f.col]||"")===(f.value||""));
   if(f.date) rows=rows.filter(r=>(r["日期"]||"")===f.date);
   if(f.shop) rows=rows.filter(r=>vShopMatch(r,f.shop));
-  if(f.code) rows=rows.filter(r=>(r["店铺款式编码"]||"")===String(f.code));
+  if(f.code){const code=String(f.code).trim().toLowerCase(); rows=rows.filter(r=>String(r["店铺款式编码"]||"").trim().toLowerCase()===code);}
   if(f.kind==="title"){
     rows=rows.filter(r=>(r["商品名称"]||"")===f.title);
     if(V.tabId) rows=rows.filter(r=>(r["店铺款式编码"]||"")===V.tabId);
@@ -2381,8 +2381,9 @@ function openView(cfg){
     fullMode:"daily", fullField:"", fullRange:{a:"",b:""},
     fullWatch:new Set(["商品销售数据-商品销售金额(扣退)","利润-经营利润","利润-其中：推广费","经营利润-占比"].filter(h=>HEADERS.includes(h))),
     fullOpenDates:new Set(), fullFocusDate:"", fullKeyword:"", fullShowEmpty:false, fullChangedOnly:false,
-    scope:vNewScope()
+    scope:vNewScope(), onClose:cfg.onClose
   };
+  if(cfg.shops) V.scope.shops=new Set(cfg.shops);
   const f=vTop();
   if(f.kind==="title"){
     const codes=[...new Set(V.base.filter(r=>(r["商品名称"]||"")===f.title).map(r=>r["店铺款式编码"]||""))].filter(Boolean).sort((a,b)=>a.localeCompare(b,"zh"));
@@ -2403,13 +2404,17 @@ function openDrawer(col,value){
   openView({base:ROWS,stack:[vSubj(col,value)],group:"row",sort:{key:"日期",dir:1}});
 }
 /* 台账 / 记录卡：链接主体，默认表格（无利润数据则记录视图） */
-function openRecPanel(id){
-  openView({base:ROWS,stack:[{kind:"link",code:String(id||"").trim()}],group:"date",sort:{key:"date",dir:1}});
+function openRecPanel(id,options={}){
+  const detail=options.detailRows;
+  openView({base:ROWS,stack:[{kind:"link",code:String(id||"").trim()}],group:detail?"row":"date",
+    sort:detail?{key:"日期",dir:-1}:{key:"date",dir:1},shops:options.shops,onClose:options.onClose});
 }
 function closeDrawer(){
+  const onClose=V?.onClose;
   $("drawer").classList.remove("open");
   $("overlay").style.display="none";
   V=null;
+  if(onClose) setTimeout(onClose,0);
 }
 
 /* ---------- 渲染 ---------- */
@@ -4870,7 +4875,7 @@ window.__board={
   imgOf:imgOf,
   effect:effect,
   verdict:verdict,
-  openLink:id=>openRecPanel(id),
+  openLink:openRecPanel,
   openLinkDetails:(ids,scope)=>{
     const wanted=new Set(ids.map(norm)), values=new Set();
     for(const row of ROWS){

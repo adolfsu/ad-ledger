@@ -23,6 +23,29 @@
       req.onerror = () => reject(req.error);
     });
   }
+  function fillMissing(items, byId) {
+    return items.map(it => {
+      const data = !it.figures && byId.get(window.__reports.linkKey(it.linkId));
+      return data ? {...it, figures:data} : it;
+    });
+  }
+  async function addFigures(key, byId) {
+    const db = await database();
+    return new Promise((resolve,reject) => {
+      const tx = db.transaction(["catalog","entries"],"readwrite"), catalog = tx.objectStore("catalog"), entries = tx.objectStore("entries");
+      const meta = catalog.get(key), body = entries.get(key);
+      let updated;
+      body.onsuccess = () => {
+        if (!meta.result || !body.result) return;
+        const items = fillMissing(body.result, byId);
+        const figureCount = items.filter(it => it.figures).length;
+        if (figureCount === (meta.result.figureCount || 0)) return;
+        updated = {...meta.result, figureCount}; catalog.put(updated); entries.put(items,key);
+      };
+      tx.oncomplete = () => resolve(updated);
+      tx.onabort = () => reject(tx.error || Error("保存经营数据失败"));
+    });
+  }
   async function save(report) {
     const db = await database();
     return new Promise((resolve, reject) => {
@@ -49,14 +72,23 @@
         const addId = sameTime && !old.id && !!meta.id;
         const addBasis = sameTime && !old.fromDate && !!meta.fromDate;
         const addRemote = !old.remoteKey && !!meta.remoteKey;
-        if (!addId && !addBasis && !addRemote) { result = {meta:old, changed:false}; return; }
+        const addFigures = sameTime && (meta.figureCount || 0) > (old.figureCount || 0);
+        const checked = meta.remoteFiguresChecked && !old.remoteFiguresChecked;
+        if (!addId && !addBasis && !addRemote && !addFigures && !checked) { result = {meta:old, changed:false}; return; }
         const next = {...(addBasis ? {...old, ...meta} : old), key:addId ? meta.key : old.key, id:old.id || meta.id,
-          stamp:old.stamp, remoteKey:old.remoteKey || meta.remoteKey || "", archived:!!old.archived};
+          stamp:old.stamp, remoteKey:old.remoteKey || meta.remoteKey || "", remoteFiguresChecked:!!(meta.remoteFiguresChecked || old.remoteFiguresChecked), archived:!!old.archived};
         // 同时取到旧缓存和服务原稿时，以服务保存的原始判断还原人工纠偏前的版本。
-        if (addBasis || (sameTime && addRemote && (meta.fromDate || !old.fromDate))) { entries.put(items, next.key); next.count = items.length; }
-        else if (addId) { const body = entries.get(old.key); body.onsuccess = () => entries.put(body.result, next.key); }
+        const useOriginal = addBasis || (sameTime && addRemote && (meta.fromDate || !old.fromDate));
+        if (useOriginal || addId || addFigures) {
+          const body = entries.get(old.key);
+          body.onsuccess = () => {
+            const previous = body.result || [], base = useOriginal ? items : previous, extra = useOriginal ? previous : items;
+            const merged = fillMissing(base,new Map(extra.map(it => [window.__reports.linkKey(it.linkId),it.figures])));
+            next.count = merged.length; next.figureCount = merged.filter(it => it.figures).length;
+            entries.put(merged,next.key); catalog.put(next);
+          };
+        } else catalog.put(next);
         if (addId && next.key !== old.key) { catalog.delete(old.key); entries.delete(old.key); }
-        catalog.put(next);
         result = {meta:next, changed:true, replacedKey:addId ? old.key : ""};
       }
       tx.oncomplete = () => resolve(result);
@@ -72,5 +104,5 @@
       tx.onabort = () => reject(tx.error);
     });
   }
-  window.__reportLibrary = { list: () => read("catalog", "getAll"), items: key => read("entries", "get", key), save, archive };
+  window.__reportLibrary = { list: () => read("catalog", "getAll"), items: key => read("entries", "get", key), save, archive, addFigures };
 })();

@@ -47,4 +47,31 @@ function keys() {
   catch (error) { if (error.code === "ENOENT") return []; throw error; }
 }
 function get(key) { return validKey.test(key) ? read(path.join(directory, key + ".json")) : null; }
-module.exports = { archive, publish, keys, get };
+function upgradeFigures(snapshot, write, loadRows) {
+  const marker = path.join(dataDir,"report-figures-upgrade.json");
+  if (!snapshot?.scopeKey || !snapshot.digests?.length || read(marker)?.version === 2) return;
+  const available = new Map(snapshot.digests.map(d => [reports.linkKey(d.linkId),reports.figures(d,snapshot.scope)]));
+  let originalTable;
+  for (const key of keys()) {
+    const report = get(key);
+    if (!report || report.figureCount === report.count) continue;
+    const sameSnapshot = report.scopeKey === snapshot.scopeKey && (!report.analysisVersion || report.analysisVersion === snapshot.analysisVersion) &&
+      (!report.fromDate || report.fromDate === snapshot.scope?.fromDate) && (!report.toDate || report.toDate === snapshot.scope?.toDate);
+    // 习惯、待办和核查记录也会改变分析版本。若经营原表仍在，按原批次、店铺与日期重新汇总。
+    if (!sameSnapshot && originalTable === undefined) {
+      const box = loadRows();
+      originalTable = snapshot.meta?.at && box?.rows?.length && box.syncedAt === snapshot.syncedAt
+        ? reports.tableLookup(box.rows,reports.tableFingerprint(snapshot.meta,box.rows)) : null;
+    }
+    const byId = sameSnapshot ? available : originalTable?.original(report);
+    if (!byId?.size) continue;
+    const items = report.items.map(it => {
+      const data = !it.figures && byId.get(reports.linkKey(it.linkId));
+      return data ? {...it,figures:data} : it;
+    });
+    const figureCount = items.filter(it => it.figures).length;
+    if (figureCount > (report.figureCount || 0)) write(path.join(directory,key + ".json"), {...report,items,figureCount});
+  }
+  write(marker, {version:2});
+}
+module.exports = { archive, publish, keys, get, upgradeFigures };

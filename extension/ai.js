@@ -137,16 +137,7 @@
     return Number(activePreset().days ?? 7);
   }
   function tableFingerprint() {
-    var rows = board ? board.getRows() : [];
-    var meta = board ? board.getTableMeta() : null;
-    if (!rows.length) return "empty";
-    return [
-      meta ? meta.name : "",
-      meta ? meta.at : "",
-      rows.length,
-      rows[0] ? (rows[0]["日期"] + "|" + rows[0]["店铺款式编码"]) : "",
-      rows[rows.length - 1] ? (rows[rows.length - 1]["日期"] + "|" + rows[rows.length - 1]["店铺款式编码"]) : ""
-    ].join("#");
+    return window.__reports.tableFingerprint(board?.getTableMeta(),board?.getRows());
   }
   function currentCacheKey() {
     const habits = state.profile.habits.map(h => [h.id, h.updatedAt || h.createdAt]);
@@ -353,7 +344,12 @@
 .aim-code{width:100%;min-height:120px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fs-xs);background:var(--panel2);border:1px solid var(--border2);border-radius:10px;padding:8px 10px;color:var(--text);resize:vertical}
 .report-toolbar,.report-product-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin:12px 20px;color:var(--text2);font-size:var(--fs-sm)}
 .report-toolbar label{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%}.report-toolbar select,.report-product-head input,#aiWebSource{min-width:0;max-width:min(34vw,450px);background:var(--panel);color:var(--text);border:1px solid var(--border2);border-radius:8px;padding:5px 7px;font:inherit}.report-tabs{display:flex;gap:3px;border:1px solid var(--border);border-radius:10px;padding:3px;background:var(--panel2)}.report-tabs .btn{border-radius:7px}.report-check{font-size:var(--fs-xs)}
-.report-products{display:grid;gap:6px;margin:12px 20px 20px}.report-product{display:flex;align-items:center;gap:16px;width:100%;padding:12px 15px;text-align:left;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:10px;font:inherit;cursor:pointer}.report-product:hover,.help-agent:hover{border-color:var(--accent);background:var(--panel2)}.report-product>span:first-child{min-width:0;overflow-wrap:anywhere}.report-product small,.report-product-title small{display:block;margin-top:4px;color:var(--text3);font-size:var(--fs-xs)}.report-votes{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}.report-chevron{color:var(--text3)}
+.report-products{display:grid;align-content:start;gap:8px;min-height:0;overflow:auto;margin:8px 20px 20px}.report-product-row{display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--panel);border:1px solid var(--border);border-radius:12px}.report-product-row:focus-within,.report-product-row:hover{border-color:var(--border2)}
+.report-product{flex:1;min-width:0;display:grid;grid-template-columns:minmax(120px,.8fr) minmax(260px,2fr) minmax(120px,.75fr);align-items:center;gap:18px;padding:2px;text-align:left;background:transparent;color:var(--text);border:0;font:inherit;cursor:pointer}.report-product-name{min-width:0;overflow-wrap:anywhere}.report-product-name>b,.report-product-title b{font-size:var(--fs-md)}.report-product small,.report-product-title small{display:block;margin-top:4px;color:var(--text3);font-size:var(--fs-xs)}.report-product-title{display:flex;justify-content:space-between;align-items:center;gap:12px}.report-votes{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.report-compare{flex-basis:100%;font-size:var(--fs-xs);color:var(--accent)}.report-product-row>.btn,.report-product-title>.btn{flex:none}
+.report-figures{display:grid;gap:5px;min-width:0}.report-period{font-size:var(--fs-xs);line-height:1.45;color:var(--text3);overflow-wrap:anywhere}.report-period b{font-weight:600;color:var(--text2)}.report-recency{display:flex;flex-wrap:wrap;gap:3px 12px;color:var(--text3);font-size:var(--fs-xs);font-variant-numeric:tabular-nums}.report-recency b{font-weight:550;color:var(--text)}.report-recency .neg,.report-daily .neg{color:var(--neg)}.report-recency .pos,.report-daily .pos{color:var(--pos)}.report-figures .ai-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}.report-figures .ai-kpi b{overflow:visible;white-space:normal;overflow-wrap:anywhere}
+.report-daily{min-width:0;border-top:1px solid var(--border);padding-top:7px;font-size:var(--fs-sm)}.report-daily summary{cursor:pointer;color:var(--accent);width:fit-content}.report-daily[open]>.report-figures{margin:8px 0}.report-daily table{width:100%;min-width:0;table-layout:auto;border-collapse:collapse;font-size:var(--fs-xs);font-variant-numeric:tabular-nums}.report-daily caption{text-align:left;color:var(--text3);padding:6px 0}.report-daily th,.report-daily td{position:static;min-width:0;padding:4px 6px;border-bottom:1px solid var(--border);text-align:right}.report-daily th:first-child{text-align:left}.report-opinion .report-daily{margin-top:8px}.help-agent:hover{border-color:var(--accent);background:var(--panel2)}
+@media(max-width:900px){.report-product{grid-template-columns:minmax(105px,.65fr) minmax(190px,1.5fr);gap:6px 12px}.report-votes{grid-column:1/-1}.report-compare{flex-basis:auto;margin-left:auto}}
+@media(max-width:650px){.report-product-row{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}.report-product-row>.btn{justify-self:start}.report-product{grid-template-columns:minmax(0,1fr)}.report-figures .ai-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .report-toolbar input[type=search],.report-product-head input{width:min(250px,85vw);max-width:100%;padding:6px 9px;font:inherit;border:1px solid var(--border2);border-radius:8px;background:var(--panel);color:var(--text)}.report-opinion>small{display:block;color:var(--text3);margin-top:5px}.report-actions{margin:0 20px;color:var(--text2)}.report-actions>summary{font-size:var(--fs-sm);cursor:pointer}.report-actions .ai-ctrl{margin-left:0;margin-right:0}
 .report-opinion{padding:12px;border:1px solid var(--border);background:var(--panel);border-radius:10px}.report-opinion header{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.report-opinion time{margin-left:auto;font-size:var(--fs-xs);color:var(--text3)}.report-facts{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin:9px 0 0;font-size:var(--fs-sm);line-height:1.55}.report-facts dt{color:var(--text3)}.report-facts dd{margin:0;overflow-wrap:anywhere}.report-earlier summary{cursor:pointer;margin:8px 0}.report-earlier article+article{margin-top:8px}
 .help-intro h3{margin:0 0 6px;font-size:var(--fs-xl)}.help-intro p,#boardHelpModal .aim-sec p{margin:0;color:var(--text2);line-height:1.6}.help-steps{margin:0;padding-left:24px;display:grid;gap:8px}.help-steps li::marker{color:var(--accent);font-weight:bold}.help-steps li span{display:block;color:var(--text2);line-height:1.6}.help-agents{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}.help-agent{display:grid;justify-items:center;gap:7px;padding:10px 3px;border-radius:9px;background:var(--panel);color:var(--text);border:1px solid var(--border2);font:inherit;font-weight:600;cursor:pointer}.help-symbol{display:grid;place-items:center;border-radius:8px;width:32px;height:32px;background:#2b3b44;color:white;font-family:ui-monospace,monospace}.symbol-1{background:#176455}.symbol-2{background:#3158a0}.symbol-3{background:#70518a}#helpCopyStatus{font-size:var(--fs-sm);color:var(--accent)}#helpCopyStatus:empty{display:none}#packScopeCheck[hidden]{display:none}
@@ -514,6 +510,7 @@
     var wrap = $("aiWrap");
     if (!wrap || !state.profile) return;
     recomputeDigests();
+    if (libraryReady) reportView.recoverFigures();
     updateLossTicker(reviewRows());
     updateTabBadge();
     const reportBtn = $("agentReportBtn");
@@ -580,6 +577,8 @@
     var bannersHtml = "";
     if (state.bridgeOnline && state.bridgeHealth?.app === "adledger-bridge" && !state.bridgeHealth.reportHistory) {
       bannersHtml += '<div class="ai-banner info"><span class="btxt">本机连接程序需要升级才能分别保存各 Agent 的报告。在「使用说明」复制所用 Agent 的设置说明，发给它即可检查并升级。</span></div>';
+    } else if (state.bridgeOnline && state.bridgeHealth?.reportHistory && !state.bridgeHealth.reportFigures) {
+      bannersHtml += '<div class="ai-banner info"><span class="btxt">升级本机连接程序后，关掉看板时生成的 Agent 报告也会保存逐日经营数据。可在「使用说明」复制设置说明交给 Agent 升级。</span></div>';
     }
     if (pendingDiagnosis()) {
       bannersHtml += '<div class="ai-banner info"><span class="btxt">🤖 收到来自 <b>' + esc(state.extDiagnosis.agent || "本地 Agent") + "</b> 的最新分类诊断（" + state.extDiagnosis.items.length + " 个链接 · " + fmtTime(state.extDiagnosis.at) + '）</span>' +
@@ -742,7 +741,7 @@
       recentRecHtml +
       fbHtml +
       '<div class="ai-acts">' +
-        '<button type="button" class="btn" data-ai-act="openDrawer" data-link="' + esc(d.linkId) + '">📈 看趋势/明细</button>' +
+        '<button type="button" class="btn" data-ai-act="openDrawer" data-link="' + esc(d.linkId) + '">查看链接明细</button>' +
         '<button type="button" class="btn primary" data-ai-act="toPlan" data-link="' + esc(d.linkId) + '">' + (d.pendingPlans.length ? "查看待办" : "＋ 加入核查待办") + '</button>' +
         '<button type="button" class="btn ghost" data-ai-act="toggleFb" data-link="' + esc(d.linkId) + '">👎 判得不对</button>' +
         '<span style="margin-left:auto;font-size:var(--fs-xs);color:var(--text3)" title="活跃成交天数与单日成交集中度">' + esc(stableTxt) + "</span>" +
@@ -1489,7 +1488,7 @@
     const body = m.querySelector(".mbody"), foot = m.querySelector(".mfoot");
     const clients = [["Codex",">_"],["WorkBuddy","W"],["DeepSeek Harness","DS"],["豆包工作","豆"]];
     body.innerHTML = `<section class="help-intro"><h3>从利润表找到要处理的链接</h3><p>看板按报表计算盈亏、标出严重亏损，并把不同 AI 对同一商品的判断放在一起。平衡投产是按区间利润估算的盈亏参考。</p></section>
-      <ol class="help-steps"><li><b>导入报表</b><span>在明细页点「导入表格」或「一键抓取」。顶部亏损提醒可直接定位链接。</span></li><li><b>获取诊断</b><span>在已连接的 Agent 中发“分析投放链接”。用网页版 AI 时，在「AI 诊断」复制分析包，再填入来源并粘贴回复。</span></li><li><b>对照后跟进</b><span>在「AI 诊断」按来源和日期挑报告，或按商品查看各家判断。回到当前报表可看趋势、加入核查待办。</span></li></ol>
+      <ol class="help-steps"><li><b>导入报表</b><span>在明细页点「导入表格」或「一键抓取」。顶部亏损提醒可直接定位链接。</span></li><li><b>获取诊断</b><span>在已连接的 Agent 中发“分析投放链接”。用网页版 AI 时，在「AI 诊断」复制分析包，再填入来源并粘贴回复。</span></li><li><b>对照后跟进</b><span>按来源或商品查看近期经营数据和各家判断。点「查看链接明细」看逐日表现与调整记录，展开「诊断时数据」可对照原报告。</span></li></ol>
       <section class="aim-sec"><h4>连接你使用的 Agent</h4><p>点一个图标复制专属设置说明，再粘贴进这个 Agent 的本机聊天。</p><div class="help-agents">${clients.map(([name,icon],i) => `<button type="button" class="help-agent" data-setup="${name}" aria-label="复制 ${name} 接入说明" disabled><span class="help-symbol symbol-${i}" aria-hidden="true">${esc(icon)}</span>${name}</button>`).join("")}</div><div id="helpCopyStatus" role="status"></div></section>`;
     foot.innerHTML = '<button type="button" class="btn" data-aim-close="1">关闭</button>';
     m.classList.add("show");
@@ -1771,13 +1770,18 @@
       if (board && board.getView() === "ai") updateBridgeDot();
       return { ok: false, msg: (ping && ping.msg) || "本地接口离线" };
     }
-    var pull = await send("bridge:pull", {knownReports:[...reportView.catalog.values()].map(r => r.remoteKey).filter(Boolean)});
+    const withFigures = !!ping.health?.reportFigures;
+    const known = [...reportView.catalog.values()].filter(r => !withFigures || r.remoteFiguresChecked || r.figureCount === r.count);
+    var pull = await send("bridge:pull", {knownReports:known.map(r => r.remoteKey).filter(Boolean)});
     if (!pull || !pull.ok) return { ok: false, msg: "拉取失败" };
 
     var gotDiag = pull.diagnosis && pull.diagnosis.diagnosis ? pull.diagnosis.diagnosis : null;
     var gotProps = pull.proposals && Array.isArray(pull.proposals.proposals) ? pull.proposals.proposals : [];
     var changed = previousVersion !== state.bridgeHealth?.analysisVersion;
-    for (const record of pull.reports || []) { await reportView.save(record); changed = true; }
+    for (const key of pull.missing || []) {
+      const result = await send("bridge:report", {key});
+      if (result?.report) { await reportView.save({...result.report,remoteFiguresChecked:withFigures}); changed = true; }
+    }
 
     if (gotDiag && gotDiag.id && Array.isArray(gotDiag.items) && gotDiag.items.length) {
       if (!state.extDiagnosis || externalId(state.extDiagnosis) !== externalId(gotDiag)) {
@@ -1938,7 +1942,7 @@
           renderView();
         }
       }
-      else if (act === "openDrawer" && link) board.openLink(link);
+      else if (act === "openDrawer" && link) board.openLink(link,{shops:[...state.shops],detailRows:true});
       else if (act === "toPlan" && link) openPlanFromCard(link);
       else if (act === "toggleFb" && link) {
         state.editingFeedbackLink = state.editingFeedbackLink === link ? "" : link;
@@ -2024,7 +2028,7 @@
     mounted = true;
     board = window.__board;
     core = window.__aiCore;
-    reportView = window.createReportView({esc, render: renderView, modal: ensureModal, toast,
+    reportView = window.createReportView({esc, render: renderView, modal: ensureModal, toast, board, tableFingerprint, fmtMoney,
       providerLabel: id => PROVIDERS.find(p => p.id === id)?.name.split("（")[0] || id});
 
     injectStyles();
