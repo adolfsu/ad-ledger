@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.12.1
+ *  版本：3.15.3
  */
 "use strict";
 
@@ -27,6 +27,8 @@ const CLICK_COLS = new Set(["店铺名称","日期","店铺款式编码","商品
 const COPY_COLS = new Set(["店铺款式编码","商品名称"]);
 const MONEY_COLS = new Set(["商品销售数据-商品销售金额(扣退)","商品销售数据-商品销售成本(扣退)","利润-经营利润","利润-毛利额","利润-其中：推广费"]);
 const PCT_COLS = new Set(["经营利润-占比","毛利额-占比","其中：推广费-占比"]);
+const SALES_COL="商品销售数据-商品销售金额(扣退)";
+const RATE_BASE={"经营利润-占比":"利润-经营利润","毛利额-占比":"利润-毛利额","其中：推广费-占比":"利润-其中：推广费"};
 const MONEY_LABELS = {"商品销售数据-商品销售金额(扣退)":"销售金额","商品销售数据-商品销售成本(扣退)":"销售成本","利润-经营利润":"经营利润","利润-毛利额":"毛利额","利润-其中：推广费":"推广费"};
 const DEFAULT_SORT = {col:"日期", dir:1};
 const REC_COL_W = 214;   // 「调整记录」列宽（固定在最右，不参与列管理）
@@ -44,7 +46,7 @@ const COL_ALIAS = {
   "利润-其中：推广费":"推广费用",
   "其中：推广费-占比":"推广费占比"
 };
-const dispName = c => COL_ALIAS[c] || c;
+const dispName = c => Object.hasOwn(COL_ALIAS,c)?COL_ALIAS[c]:c;
 
 /* ================= 状态 ================= */
 let HEADERS = [];
@@ -164,6 +166,7 @@ function tableCacheSet(text, name, meta){
     at: (meta && meta.at) || Date.now(),
     rows: ROWS.length || (meta && meta.rows) || 0,
     cols: HEADERS.length || (meta && meta.cols) || 0,
+    basis:meta?.basis||"文件导入 · 口径待核对",
     size: body.length
   };
   /* 小索引同步写：徽章要立刻出现，启动时靠它判断「有没有东西要恢复」 */
@@ -266,14 +269,16 @@ function parseCSV(text){
   if(field!==""||row.length){ row.push(field); if(row.length>1||row[0]!=="") rows.push(row); }
   return rows;
 }
-function loadCSVText(text, name){
+function loadCSVText(text, name, basis){
   const raw = parseCSV(text);
   if(raw.length<2){ toast("文件为空或格式不正确","err"); return; }
-  HEADERS = raw[0].map(h=>h.trim());
+  HEADERS = uniqueHeaders(raw[0].map(h=>h.trim()));
   const need = DEFAULT_COLS.filter(c=>c!=="图片");
   const missing = need.filter(c=>!HEADERS.includes(c));
   ROWS = raw.slice(1).map(r=>{
-    const o={}; HEADERS.forEach((h,i)=>o[h]=r[i]!==undefined?(r[i]||"").trim():"");
+    const o=Object.create(null); HEADERS.forEach((h,i)=>o[h]=String(r[i]??"").trim());
+    if(window.__ops) o.日期=window.__ops.dayOf(o)||o.日期;
+    for(const col of PCT_COLS) if(Object.hasOwn(o,col)) o[col]=importRate(o[col],o[RATE_BASE[col]],o[SALES_COL]);
     return o;
   }).filter(o=>Object.values(o).some(v=>v!==""));
   // 重置状态
@@ -285,7 +290,7 @@ function loadCSVText(text, name){
   dateShops=new Set(); updateShopBtn();
   dateLinks=new Set(); updateLinkBtn();
   dateGroup="date"; dateRange={a:"",b:""}; $("dateRangeA").value=""; $("dateRangeB").value="";
-  document.querySelectorAll("#dateGroupTabs .vtab").forEach(x=>x.classList.toggle("on",x.dataset.g==="date"));
+  document.querySelectorAll("#dateGroupTabs .vtab").forEach(x=>selectGroupButton(x,x.dataset.g==="date"));
   dateSort={key:"date",dir:-1};
   if(window.syncLinkImages) window.syncLinkImages();
   buildColPop(); render();
@@ -293,7 +298,7 @@ function loadCSVText(text, name){
   toast(_restoring
     ? `已恢复上次导入的「${name}」：${ROWS.length} 行`
     : `已加载「${name||"内嵌数据"}」：${ROWS.length} 行 × ${HEADERS.length} 列` + (missing.length?`（缺少列：${missing.join("、")}）`:""));
-  tableCacheSet(text, name);
+  tableCacheSet(text, name, {basis});
   lastTableText = text; lastTableName = name || "";
   try{ window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:_restoring?"table-restore":"table"}})); }catch(_){}
 }
@@ -326,6 +331,7 @@ function impGuessMap(headers){
     const needRet = /扣退/.test(f);
     const needCost = /成本/.test(f);
     cols.forEach(c => {
+      if(c.n===impNorm(dispName(f))){ pairs.push({fi,ci:c.i,sc:100}); return; }
       let sc = 0;
       if (c.n === nf) sc = 100;
       else if (c.n && nf && (c.n.indexOf(nf) >= 0 || nf.indexOf(c.n) >= 0)) sc = 88;
@@ -605,7 +611,39 @@ function impMapsSave(o){
   try { ST.set("adlog_colmap_v1", JSON.stringify(o)); } catch (e){}
 }
 function impSig(head){
-  return impNorm(head.join("|")).slice(0, 160) || "default";
+  return JSON.stringify(head);
+}
+function savedMapping(head){
+  const saved=impMapsLoad()[impSig(head)];
+  if(!saved?.map||impSig(saved.headers)!==impSig(head)) return null;
+  if(!["日期","店铺款式编码"].every(key=>Object.hasOwn(saved.map,key))) return null;
+  return Object.entries(saved.map).every(([col,i])=>IMP_TARGETS.includes(col)&&Number.isInteger(i)&&i>=0&&i<head.length)?saved:null;
+}
+function uniqueHeaders(names){
+  const used=new Set();
+  return names.map((name,i)=>{
+    const base=name||"列"+(i+1); let label=base,n=1;
+    while(used.has(label)) label=base+"_"+(++n);
+    used.add(label); return label;
+  });
+}
+// 看板内统一使用百分点。金额齐全时按金额重算；无金额可核对的裸数在映射页选择单位。
+function importRate(raw,part,total,unit){
+  const base=toNum(total), numerator=toNum(part), n=toNum(raw);
+  if(Number.isFinite(base)&&Number.isFinite(numerator)) return base?String(numerator/base*100)+"%":"";
+  if(!Number.isFinite(n)) return "";
+  if(/[%％]\s*$/.test(String(raw))||n===0||unit==="points") return n+"%";
+  return unit==="fraction"?n*100+"%":"";
+}
+function needsRateUnit(body,map){
+  return Object.keys(RATE_BASE).some(c=>map[c]>=0&&body.some(r=>{
+    const raw=r[map[c]],n=toNum(raw);
+    return Number.isFinite(n)&&n!==0&&!/[%％]\s*$/.test(String(raw))&&
+      (!Number.isFinite(toNum(r[map[SALES_COL]]))||!Number.isFinite(toNum(r[map[RATE_BASE[c]]])));
+  }));
+}
+function checkImportCount(actual,expected){
+  if(expected!=null&&actual!==Number(expected)) throw new Error(`报表应有 ${expected} 行，实际 ${actual} 行，当前报表已保留`);
 }
 
 /* ---------- 列对应弹窗 ---------- */
@@ -637,6 +675,7 @@ function impEnsureModal(){
     const t = e.target;
     if (t.id === "impHdr"){ impRereadHeader(Number(t.value)); return; }
     if (t.id === "impAll"){ impAutoMapAll(); return; }
+    if (t.id === "impUnit"){ impState.unit=t.value; impPaintHint(); return; }
     const s = t.closest("select[data-impf]");
     if (!s || !impState) return;
     const f = s.dataset.impf;
@@ -668,6 +707,8 @@ function impPaintHint(){
   if (need.length) s += " · 缺少必填：" + need.join("、");
   else if (miss.length) s += " · 未对应：" + miss.map(dispName).join("、");
   const el = $("impHint");
+  const unitRow=$("impUnitRow");
+  if(unitRow) unitRow.hidden=!needsRateUnit(st.body,st.map);
   el.textContent = s;
   el.classList.toggle("warn", need.length > 0);
 }
@@ -679,7 +720,7 @@ function impRender(){
   const saved = st.remembered;
   const rowsHtml = IMP_TARGETS.map(f => {
     const ci = st.map[f];
-    const one = ['<option value="">— 不导入 —</option>']
+    const one = ['<option value="">— 不映射 —</option>']
       .concat(head.map((h, i) => '<option value="' + i + '"' + (ci === i ? " selected" : "") + ">" + esc(h) + "</option>"))
       .join("");
     return '<tr class="' + (ci >= 0 ? "" : "miss") + '">' +
@@ -695,8 +736,9 @@ function impRender(){
       '<button type="button" class="btn ghost" id="impAll">重新自动匹配</button>' +
     "</div>" +
     '<table class="imp-map"><thead><tr><th>看板字段</th><th>文件里的列</th><th>示例值</th></tr></thead><tbody>' + rowsHtml + "</tbody></table>" +
+    '<label id="impUnitRow">缺少金额依据的百分比裸数 <select id="impUnit"><option value="">选择报表单位</option><option value="fraction">小数（0.1 表示 10%）</option><option value="points">百分点（10 表示 10%）</option></select></label>' +
     '<label class="imp-rem"><input type="checkbox" id="impKeep" checked> 记住这个文件格式的列对应关系（下次自动套用）</label>';
-
+  $("impUnit").value=st.unit||"";
   IMP_TARGETS.forEach(f => {
     const sel = $("impBody").querySelector('select[data-impf="' + f.replace(/"/g, '\\"') + '"]');
     if (sel) impPaintSample(sel.closest("tr"), f);
@@ -717,7 +759,8 @@ function impRereadHeader(v){
   const t = impTableOf(impState.rows, impState.hIdx);
   impState.head = t.head;
   impState.body = t.body;
-  const saved = impMapsLoad()[impSig(t.head)];
+  const saved = savedMapping(t.head);
+  impState.unit=saved?.unit||"";
   impState.remembered = !!(saved && saved.map);
   impState.map = (saved && saved.map) || impGuessMap(t.head);
   Object.keys(impState.map).forEach(k => { const i = impState.map[k]; if (!(i >= 0 && i < t.head.length)) delete impState.map[k]; });
@@ -731,15 +774,16 @@ function impTableOf(rows, hIdx){
   return { head, body };
 }
 
-function impOpenTable(fileName, rows, sheetName, auto){
+function impOpenTable(fileName, rows, sheetName, auto, expectedCount, basis){
   impEnsureModal();
   const hIdx = impFindHeader(rows);
   const t = impTableOf(rows, hIdx);
-  const saved = impMapsLoad()[impSig(t.head)];
+  checkImportCount(t.body.length,expectedCount);
+  const saved = savedMapping(t.head);
   let map = (saved && saved.map) ? Object.assign({}, saved.map) : impGuessMap(t.head);
   Object.keys(map).forEach(k => { const i = map[k]; if (!(i >= 0 && i < t.head.length)) delete map[k]; });
-  impState = { fileName: fileName || "表格", sheetName: sheetName || "", rows, hIdx, head: t.head, body: t.body, map, remembered: !!(saved && saved.map) };
-  if (auto && impState.remembered){ impCommit(); return; }
+  impState = { basis, fileName: fileName || "表格", sheetName: sheetName || "", rows, hIdx, head: t.head, body: t.body, map, unit:saved?.unit||"", expectedCount, remembered: !!saved };
+  if (auto && saved && (impState.unit||!needsRateUnit(t.body,map))) return impCommit();
   impRender();
   $("impModal").classList.add("show");
 }
@@ -755,18 +799,27 @@ function impCommit(){
   const picks = IMP_TARGETS.filter(f => st.map[f] >= 0).map(f => ({ f, c: st.map[f] }));
   const need = ["日期", "店铺款式编码"].filter(f => !picks.some(p => p.f === f));
   if (need.length){ toast("还需要对应「" + need.join("」「") + "」才能导入"); return; }
-  const lines = [picks.map(p => p.f)];
-  st.body.forEach(r => lines.push(picks.map(p => impCsvCell((r || [])[p.c]))));
-  const csv = lines.map(l => l.join(",")).join("\r\n");
+  if(needsRateUnit(st.body,st.map)&&!st.unit){ toast("请选择百分比裸数的单位"); return; }
+  try{ checkImportCount(st.body.length,st.expectedCount); }catch(error){ toast(error.message,"err"); return; }
+  const used=new Set(picks.map(p=>p.c));
+  st.head.forEach((f,c)=>{ if(!used.has(c)) picks.push({f,c}); });
+  const names=uniqueHeaders(picks.map(p=>p.f));
+  const lines=[names.map(impCsvCell).join(",")];
+  for(const row of st.body){
+    const cells=picks.map(({f,c})=>st.map[f]===c&&PCT_COLS.has(f)?importRate(row[c],row[st.map[RATE_BASE[f]]],row[st.map[SALES_COL]],st.unit):row[c]);
+    lines.push(cells.map(impCsvCell).join(","));
+  }
+  const csv=lines.join("\r\n");
   if ($("impKeep") && $("impKeep").checked){
     const all = impMapsLoad();
-    all[impSig(st.head)] = { map: st.map, at: Date.now(), name: st.fileName };
+    all[impSig(st.head)] = { headers:st.head, map: st.map, unit:st.unit, at: Date.now(), name: st.fileName };
     impMapsSave(all);
   }
   const name = st.fileName;
   $("impModal").classList.remove("show");
   impState = null;
-  loadCSVText(csv, name);
+  loadCSVText(csv, name, st.basis);
+  return true;
 }
 
 /* ---------- 一入口：按扩展名分流 ---------- */
@@ -785,8 +838,8 @@ async function impHandleBuffer(name, buf, opts){
       const s = sheets.find(x => x.rows.length > 1) || sheets[0];
       progress.update({ text: "正在整理数据…", total: null });
       await impYield();
-      impOpenTable(nm, s.rows, s.name, !!(opts && opts.auto));
-      return;
+      if(opts?.stale?.()) return;
+      return impOpenTable(nm, s.rows, s.name, !!opts?.auto, opts?.expectedCount, opts?.basis);
     }
     progress.update({ text: "正在解析表格…", total: null });
     await impYield();
@@ -801,8 +854,13 @@ async function impHandleBuffer(name, buf, opts){
     const head = (raw[0] || []).map(h => String(h == null ? "" : h).trim());
     progress.update({ text: "正在整理数据…", total: null });
     await impYield();
-    if (IMP_TARGETS.every(f => head.includes(f))){ loadCSVText(text, nm || "CSV"); return; }
-    impOpenTable(nm, raw, "", !!(opts && opts.auto));
+    if(opts?.stale?.()) return;
+    if (IMP_TARGETS.every(f => head.includes(f))){
+      const table=impTableOf(raw,0);
+      checkImportCount(table.body.length,opts?.expectedCount);
+      if(!needsRateUnit(table.body,Object.fromEntries(IMP_TARGETS.map(f=>[f,head.indexOf(f)])))){ loadCSVText(text,nm||"CSV",opts?.basis); return true; }
+    }
+    return impOpenTable(nm, raw, "", !!opts?.auto, opts?.expectedCount, opts?.basis);
   } finally {
     progress.end();
   }
@@ -829,6 +887,7 @@ window.__imp = { file: impHandleFile, buffer: impHandleBuffer, open: impOpenTabl
  */
 const JST_KEY = "adlog_jst_v1";
 const JST_FILE_KEY = "adledger_jst_file_v1";
+const jstTempKey = runId => JST_FILE_KEY + ":" + encodeURIComponent(runId);
 const JST_DATES = [["last7","近7天"],["last14","近14天"],["last30","近30天"],["cm","本月"],["lm","上月"],["custom","自定义"]];
 /* 订单时间类型：对应页面上的下拉框，后端只看 dateFld 这一个值
  *   支付时间 pay_date（聚水潭默认）／发货时间 send_date（与开放接口 order 的 send_date 同名） */
@@ -853,8 +912,8 @@ function jstD(d){ return d.getFullYear() + "-" + jstPad(d.getMonth() + 1) + "-" 
 
 /* 近 N 天按「今天往前推」算：8 号点近 7 天 = 1 号~7 号，和聚水潭的「7天」口径一致 */
 function jstRange(mode, from, to){
-  const now = new Date();
-  const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const now = new Date(Date.now()+8*3600000);
+  const t0 = new Date(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate());
   const day = n => { const d = new Date(t0); d.setDate(d.getDate() + n); return d; };
   if (mode === "custom") return { a: from || jstD(day(-7)), b: to || jstD(day(-1)) };
   let a, b;
@@ -871,8 +930,8 @@ function jstRange(mode, from, to){
 /* 报表条件：字段与取值都照搬页面请求，空筛选项也要留着（后端按固定结构解析） */
 function jstCond(p){
   const r = jstRange(p.dateMode, p.from, p.to);
-  const s = new Date(r.a + "T00:00:00");
-  const e = new Date(r.b + "T23:59:59.999");
+  const s = new Date(r.a + "T00:00:00+08:00");
+  const e = new Date(r.b + "T23:59:59.999+08:00");
   return {
     seachType: 0,
     combineDate: [s.toISOString(), e.toISOString()],
@@ -930,10 +989,14 @@ function jstBusy(on){
 /* 每次抓取一个令牌。取消时令牌自增，进行中的那次 await 一落地就发现自己过期，直接安静退出，
  * 不会再写状态、弹成功/失败提示，也不会再去取文件。 */
 let JST_RUN = 0;
+let JST_ACTIVE_ID = "";
 function jstCancelRun(){
   if (!JSTUI.busy) return false;
   JST_RUN++;
-  try { const p = chrome.runtime.sendMessage({ type: "jst:abort" }); if (p && p.catch) p.catch(()=>{}); } catch(e){}
+  const runId = JST_ACTIVE_ID;
+  JST_ACTIVE_ID = "";
+  try { const p = chrome.runtime.sendMessage({ type: "jst:abort", runId:runId }); if (p && p.catch) p.catch(()=>{}); } catch(e){}
+  if (runId) chrome.storage.local.remove(jstTempKey(runId)).catch(() => {});
   jstBusy(false);
   progress.end();
   jstStatus("已取消抓取");
@@ -1199,34 +1262,52 @@ async function jstGo(){
   if (!shops.length){ jstStatus("先选至少一个店铺", "err"); return; }
   const r0 = jstRange(JSTUI.dateMode, JSTUI.from, JSTUI.to);
   const run = ++JST_RUN;
+  const runId = crypto.randomUUID();
+  const runStarted = performance.now();
+  JST_ACTIVE_ID = runId;
   const stale = () => run !== JST_RUN;
+  let diagnosticOutcome = "failed", diagnosticError = "", stagedReadElapsedMs = null, decodeElapsedMs = null, importElapsedMs = null;
   jstBusy(true);
   jstStatus("正在连接聚水潭…");
   progress.start("正在抓取");
   try {
     const cond = jstCond({ shops: shops, dateMode: JSTUI.dateMode, from: r0.a, to: r0.b, timeType: JSTUI.timeType });
-    const r = await chrome.runtime.sendMessage({ type: "jst:run", condition: cond });
+    const basis=cond.dateFld==="send_date"?"发货时间":"支付时间";
+    const r = await chrome.runtime.sendMessage({ type: "jst:run", condition: cond, runId:runId });
     if (stale()) return;
     if (!r || !r.ok) throw new Error((r && r.msg) || "执行失败");
+    if (r.runId !== runId) throw new Error("抓取任务编号不匹配，请重试");
     jstStatus("已按" + (JSTUI.timeType === "send_date" ? "发货" : "支付") + "时间生成 " + r.count + " 行，正在取回文件…");
-    const box = (await chrome.storage.local.get(JST_FILE_KEY))[JST_FILE_KEY];
+    const fileKey = jstTempKey(runId);
+    const stagedReadStarted=performance.now();
+    const box = (await chrome.storage.local.get(fileKey))[fileKey];
+    stagedReadElapsedMs=Math.round(performance.now()-stagedReadStarted);
     if (stale()) return;
-    if (!box) throw new Error("数据没有落到本地，请重试");
-    await chrome.storage.local.remove(JST_FILE_KEY).catch(() => {});
+    if (!box || box.runId!==runId || box.name!==r.name || Number(box.count)!==Number(r.count)) throw new Error("暂存报表与本次抓取不匹配，请重试");
+    await chrome.storage.local.remove(fileKey).catch(() => {});
     if (stale()) return;
+    let imported;
     if (box.kind === "rows" && Array.isArray(box.rows)){
       /* 直接取数通道：已经是二维表，跳过文件解析 */
       jstStatus("正在导入 " + (box.rows.length - 1) + " 行…");
-      impOpenTable(box.name || "聚水潭报表.csv", box.rows, "", true);
+      const importStarted=performance.now();
+      imported=impOpenTable(box.name || "聚水潭报表.csv", box.rows, "", true, r.count, basis);
+      importElapsedMs=Math.round(performance.now()-importStarted);
     } else {
       if (!box.b64) throw new Error("文件没有落到本地，请重试");
+      const decodeStarted=performance.now();
       const bin = atob(box.b64);
       const u8 = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      decodeElapsedMs=Math.round(performance.now()-decodeStarted);
       jstStatus("正在解析并导入 " + Math.round(u8.length / 1024) + "KB…");
-      await impHandleBuffer(box.name || r.name || "聚水潭导出.xlsx", u8.buffer, { auto: true });
+      const importStarted=performance.now();
+      imported=await impHandleBuffer(box.name || r.name || "聚水潭导出.xlsx", u8.buffer, { auto: true, expectedCount:r.count, stale, basis });
+      importElapsedMs=Math.round(performance.now()-importStarted);
     }
     if (stale()) return;
+    if(!imported){ diagnosticOutcome="needs_mapping"; $("jstModal").classList.remove("show"); toast("已取回报表，请确认列对应后导入"); return; }
+    diagnosticOutcome="imported";
     jstStatus("完成：" + r.count + " 行已导入", "ok");
     toast(`抓取完成，共 ${Number(r.count).toLocaleString()} 行`,{kind:"ok"});
     setTimeout(() => { const m = $("jstModal"); if (m) m.classList.remove("show"); }, 700);
@@ -1235,12 +1316,18 @@ async function jstGo(){
     if (stale()) return;
     console.error(e);
     const msg = String((e && e.message) || e);
+    diagnosticError=msg;
     /* 文件取不回来但已经交给浏览器下载了：这不是失败，只是慢一步 */
     if (/已改用浏览器下载/.test(msg)) jstStatus(msg);
     else { jstStatus("失败：" + msg, "err"); toast("抓取失败：" + msg, {kind:"err"}); }
   } finally {
     /* 取消时 jstCancelRun 已经恢复过按钮并收掉胶囊；若期间又开了新一轮，也不要动它的状态 */
-    if (run === JST_RUN){ jstBusy(false); progress.end(); }
+    if (run === JST_RUN){
+      try {
+        await chrome.runtime.sendMessage({type:"jst:result",runId:runId,result:{outcome:diagnosticOutcome,elapsedMs:Math.round(performance.now()-runStarted),stagedReadElapsedMs,decodeElapsedMs,importElapsedMs,error:diagnosticError}});
+      } catch (_) {}
+      JST_ACTIVE_ID = ""; jstBusy(false); progress.end();
+    }
   }
 }
 
@@ -1269,6 +1356,8 @@ function jstOpen(){
   try {
     chrome.runtime.onMessage.addListener(function (m){
       if (!m || m.type !== "jst:progress") return;
+      if (JSTUI.busy && m.runId !== JST_ACTIVE_ID) return;
+      if (!JSTUI.busy && m.runId) return;
       if ($("jstModal") && $("jstModal").classList.contains("show")) jstStatus(m.text);
       if (!JSTUI.busy) return;
       if (m.total != null) progress.update({ done: m.done, total: m.total, text: m.text });
@@ -1337,13 +1426,11 @@ function cmpValues(col,va,vb,dir,forceNum){
 
 /* ================= 汇总 ================= */
 function computeTotals(rows){
-  const t={count:rows.length, sm:0, sc:0, pf:0, gl:0, ad:0};
-  for(const r of rows){
-    const a=toNum(r["商品销售数据-商品销售金额(扣退)"]); if(!isNaN(a)) t.sm+=a;
-    const c=toNum(r["商品销售数据-商品销售成本(扣退)"]); if(!isNaN(c)) t.sc+=c;
-    const p=toNum(r["利润-经营利润"]); if(!isNaN(p)) t.pf+=p;
-    const g=toNum(r["利润-毛利额"]); if(!isNaN(g)) t.gl+=g;
-    const d=toNum(r["利润-其中：推广费"]); if(!isNaN(d)) t.ad+=d;
+  const t={count:rows.length,valid:{}};
+  for(const [key,col] of [["sm",SALES_COL],["sc","商品销售数据-商品销售成本(扣退)"],["pf","利润-经营利润"],["gl","利润-毛利额"],["ad","利润-其中：推广费"]]){
+    let sum=0, valid=0;
+    for(const row of rows){ const n=toNum(row[col]); if(Number.isFinite(n)){ sum+=n; valid++; } }
+    t.valid[key]=valid; t[key]=valid&&valid===rows.length?sum:NaN;
   }
   return t;
 }
@@ -1360,7 +1447,7 @@ function totalCell(col, t){
     default: return "";
   }
 }
-function toNum(v){ if(v==null||v==="") return NaN; const n=parseFloat(String(v).replace(/,/g,"").replace(/%$/,"")); return isNaN(n)?NaN:n; }
+function toNum(v){ if(window.__ops) return window.__ops.number(String(v??'').replace(/[%％]\s*$/,'')); const s=String(v??"").trim().replace(/[,，]/g,"").replace(/^[¥￥]/,"").replace(/[%％]$/,"").trim(); return s&&Number.isFinite(Number(s))?Number(s):NaN; }
 function fmtMoney(v){ const n=toNum(v); if(isNaN(n)) return "—"; return "¥"+n.toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2}); }
 function fmtPct(v){ const n=toNum(v); if(isNaN(n)) return "—"; return n.toFixed(2)+"%"; }
 /* 小数形式的比率（如效果判据里的平均利润率 0.083）→ "8.3%" */
@@ -1422,7 +1509,7 @@ function computeFiltered(){
     }
     for(const c in colFilters){
       const f=colFilters[c];
-      if(f.type==="values"){ if(!f.vals.has(r[c]||"")) return false; }
+      if(f.type==="values"){ if(!f.vals.has(f.products?window.__ops.rowKey(r):r[c]||"")) return false; }
       else if(f.type==="text"){ if(String(r[c]||"").toLowerCase().indexOf(f.text)<0) return false; }
       else if(f.type==="num"){ const n=toNum(r[c]); if(isNaN(n)||!numMatch(f,n)) return false; }
       else if(f.type==="daterange"){ const v=String(r[c]||"").slice(0,10); if(!v||v<f.a||v>f.b) return false; }
@@ -1466,7 +1553,7 @@ function rowsInPeriod(a,b){
     if(kw){ let hit=false; for(const c of sc){ if(String(r[c]||"").toLowerCase().includes(kw)){hit=true;break;} } if(!hit) return false; }
     for(const c in others){
       const f=others[c];
-      if(f.type==="values"){ if(!f.vals.has(r[c]||"")) return false; }
+      if(f.type==="values"){ if(!f.vals.has(f.products?window.__ops.rowKey(r):r[c]||"")) return false; }
       else if(f.type==="text"){ if(String(r[c]||"").toLowerCase().indexOf(f.text)<0) return false; }
       else if(f.type==="num"){ const n=toNum(r[c]); if(isNaN(n)||!numMatch(f,n)) return false; }
       else if(f.type==="daterange"){ const v=String(r[c]||"").slice(0,10); if(!v||v<f.a||v>f.b) return false; }
@@ -1474,18 +1561,7 @@ function rowsInPeriod(a,b){
     return true;
   });
 }
-function sumForStats(rows){
-  const t={count:rows.length, sm:0, sc:0, pf:0, gl:0, ad:0, hasAd:false};
-  for(const r of rows){
-    const a=toNum(r["商品销售数据-商品销售金额(扣退)"]); if(!isNaN(a)) t.sm+=a;
-    const c=toNum(r["商品销售数据-商品销售成本(扣退)"]); if(!isNaN(c)) t.sc+=c;
-    const p=toNum(r["利润-经营利润"]); if(!isNaN(p)) t.pf+=p;
-    const g=toNum(r["利润-毛利额"]); if(!isNaN(g)) t.gl+=g;
-    const d=toNum(r["利润-其中：推广费"]); if(!isNaN(d)){ t.ad+=d; t.hasAd=true; }
-  }
-  return t;
-}
-function fmtRateVal(v){ return isNaN(v)?"—":v.toFixed(1)+"%"; }
+const fmtRateVal=fmtPct;
 /* 涨跌行：kind = money(百分比) / rate(pp)；neutral=true 时不分好坏，只留箭头 */
 function statDelta(kind,cur,prev,per,neutral){
   if(!per) return null;
@@ -1493,6 +1569,7 @@ function statDelta(kind,cur,prev,per,neutral){
   const tip=`上期 ${per.pa.slice(5)}~${per.pb.slice(5)}：${pv}`;
   const noPrev={txt:"—",cls:"flat",tip:"上一周期无数据"};
   let d;
+  if(!Number.isFinite(cur)||!Number.isFinite(prev)) return {txt:"数据不足",cls:"flat",tip:"本期或上期缺少完整金额"};
   if(kind==="money"){
     if(!prev) return noPrev;                 /* 上期为 0 或没有数据：百分比算不出来 */
     d=(cur-prev)/Math.abs(prev)*100;
@@ -1507,24 +1584,32 @@ function statDelta(kind,cur,prev,per,neutral){
 }
 
 function renderStats(){
-  const t=sumForStats(filtered);
+  const t=computeTotals(filtered);
   const per=statPeriod();
-  const pt=per?sumForStats(rowsInPeriod(per.pa,per.pb)):null;
+  const pt=per?computeTotals(rowsInPeriod(per.pa,per.pb)):null;
   const rate=t.sm?t.pf/t.sm*100:NaN, prate=(pt&&pt.sm)?pt.pf/pt.sm*100:NaN;
   /* d 为 null 时连 .stat-d 一起不输出，不留空行 */
-  const f=(label,text,cls,d,main)=>{
+  const f=(label,text,cls,d,main,key)=>{
     const dline=d?`<div class="stat-d ${d.cls}" title="${esc(d.tip)}">${d.txt}</div>`:"";
-    return `<div class="stat${main?" stat-main":""}${main&&t.pf<0?" neg":""}"><div class="label">${label}</div><div class="val ${cls||""}">${text}</div>${dline}</div>`;
+    const coverage=key&&t.valid[key]<t.count?`<div class="stat-d flat">已提供 ${t.valid[key]} / ${t.count} 行</div>`:"";
+    return `<div class="stat${main?" stat-main":""}${main&&t.pf<0?" neg":""}"><div class="label">${label}</div><div class="val ${cls||""}">${text}</div>${coverage}${dline}</div>`;
   };
   $("statsBar").innerHTML =
-    f("净利润合计",fmtMoney(t.pf),t.pf>=0?"pos":"neg",statDelta("money",t.pf,pt?pt.pf:0,per),true)+
-    f("成交金额合计",fmtMoney(t.sm),"",statDelta("money",t.sm,pt?pt.sm:0,per))+
-    (t.hasAd?f("推广费用合计",fmtMoney(t.ad),"",statDelta("money",t.ad,pt?pt.ad:0,per,true)):"")+
+    f("净利润合计",fmtMoney(t.pf),moneyCls(t.pf),statDelta("money",t.pf,pt?.pf,per),true,"pf")+
+    f("成交金额合计",fmtMoney(t.sm),"",statDelta("money",t.sm,pt?.sm,per),false,"sm")+
+    f("推广费用合计",fmtMoney(t.ad),"",statDelta("money",t.ad,pt?.ad,per,true),false,"ad")+
     f("利润率",fmtRateVal(rate),"",statDelta("rate",rate,prate,per))+
     f("数据行数",t.count.toLocaleString(),"",null)+
-    f("商品成本合计",fmtMoney(t.sc),"",null)+
-    f("毛利润合计",fmtMoney(t.gl),t.gl>=0?"pos":"neg",null);
+    f("商品成本合计",fmtMoney(t.sc),"",null,false,"sc")+
+    f("毛利润合计",fmtMoney(t.gl),moneyCls(t.gl),null,false,"gl")+
+    `<button type="button" class="btn mobile-only" id="moreStats" aria-expanded="${$("statsBar").classList.contains("expanded")}">${$("statsBar").classList.contains("expanded")?"收起指标":"更多指标"}</button>`;
 }
+$("statsBar").addEventListener("click",e=>{
+  if(!e.target.closest("#moreStats")) return;
+  const open=$("statsBar").classList.toggle("expanded");
+  e.target.setAttribute("aria-expanded",String(open)); e.target.textContent=open?"收起指标":"更多指标";
+});
+$("mobileTools").onclick=e=>e.currentTarget.setAttribute("aria-expanded",String($("detailTools").classList.toggle("expanded")));
 
 function renderFilterChips(){
   const box=$("filterChips"); box.innerHTML="";
@@ -1604,8 +1689,15 @@ function syncSticky(){
   });
 }
 
+let drawVisibleRows=null, tableFrame=0;
+function scheduleVisibleRows(){
+  if(drawVisibleRows&&!tableFrame) tableFrame=requestAnimationFrame(()=>{ tableFrame=0; drawVisibleRows?.(); });
+}
+$("tableWrap").addEventListener("scroll",scheduleVisibleRows,{passive:true});
+new ResizeObserver(scheduleVisibleRows).observe($("tableWrap"));
 function renderTable(){
   const thead=$("thead"), tbody=$("tbody"), table=$("mainTable");
+  drawVisibleRows=null;
   pinCols();
   applyTableLayout();
   if(!ROWS.length){ table.classList.add("hidden"); $("emptyState").classList.remove("hidden"); $("pager").style.display="none"; $("statsBar").style.display="none"; return; }
@@ -1629,54 +1721,71 @@ function renderTable(){
     const arrow = sort.col===c ? `<span class="arrow">${sort.dir>0?"▲":"▼"}</span>` : `<span class="arrow" style="opacity:.25">⇅</span>`;
     const fon = colFilters[c] ? " on" : "";
     const isNum = MONEY_COLS.has(c)||PCT_COLS.has(c);
-    h+=`<th class="${((isNum?"num":"")+stkCls(c)).trim()}" data-col="${esc(c)}" draggable="true" title="拖动调整列顺序 / 点击排序"><span class="hwrap"><span class="ctitle" title="${esc(c)}">${dispName(c)}</span>${arrow}<span class="ficon${fon}" data-f="${esc(c)}" title="筛选">▾</span></span><span class="rz" data-rz="${esc(c)}" title="拖动调整列宽"></span></th>`;
+    h+=`<th class="${((isNum?"num":"")+stkCls(c)).trim()}" data-col="${esc(c)}" draggable="true" title="拖动调整列顺序 / 点击排序"><span class="hwrap"><span class="ctitle" title="${esc(c)}">${esc(dispName(c))}</span>${arrow}<span class="ficon${fon}" data-f="${esc(c)}" title="筛选">▾</span></span><span class="rz" data-rz="${esc(c)}" title="拖动调整列宽"></span></th>`;
   }
   h+=`<th class="rec-th" title="该链接最近一次投放调整；点击查看时间线与效果对比"><span class="hwrap"><span>调整记录</span></span></th>`;
   h+="</tr>";
   thead.innerHTML=h;
 
   const total=filtered.length;
-  const maxPage=Math.max(1,Math.ceil(total/pageSize));
+  const maxPage=(pageSize===999999?1:Math.max(1,Math.ceil(total/pageSize)));
   if(page>maxPage) page=maxPage;
-  const start=(page-1)*pageSize, rows=filtered.slice(start,start+pageSize);
-
-  let b="";
-  for(const r of rows){
-    const dmk=(typeof adjDateMark==="function")?adjDateMark(r["店铺款式编码"],r["日期"],true):"";
-    const pv=toNum(r["利润-经营利润"]);
-    const loss=!isNaN(pv)&&pv<0;          /* 净利润为 0 或空不算亏损 */
-    const trCls=[dmk?"has-adj":"",loss?"is-loss":""].filter(Boolean).join(" ");
-    b+=trCls?`<tr class="${trCls}">`:"<tr>";
-    for(const c of visibleCols){
-      const v=r[c]??"";
-      const cellStk=stkCls(c);          /* 带前导空格，和 numCls 拼接才不会黏成一个类 */
-      if(c==="图片"){
-        b+= v? `<td class="${cellStk}"><img class="thumb" src="${esc(v)}" loading="lazy" data-img="${esc(v)}" data-imgfail="thumb"></td>`
-             : `<td class="${cellStk}"><div class="thumb-ph">无图</div></td>`;
-        continue;
+  const start=pageSize===999999?0:(page-1)*pageSize;
+  const virtual=pageSize===999999&&total>200, rowHeight=density==="compact"?44:60;
+  table.classList.toggle("virtual",virtual);
+  table.style.setProperty("--row-height",rowHeight+"px");
+  let previousStart=-1,previousEnd=-1;
+  function paintRows(){
+    const wrap=$("tableWrap"), visibleStart=Math.max(0,Math.floor(wrap.scrollTop/rowHeight)-6);
+    const from=virtual?Math.min(total-1,visibleStart):start;
+    const to=Math.min(total,virtual?from+Math.ceil(wrap.clientHeight/rowHeight)+14:start+pageSize);
+    if(from===previousStart&&to===previousEnd) return;
+    previousStart=from; previousEnd=to;
+    let b="";
+    const spacer=n=>n>0?`<tr class="vspace" aria-hidden="true"><td colspan="${visibleCols.length+1}" style="height:${n*rowHeight}px"></td></tr>`:"";
+    if(virtual) b+=spacer(from);
+    for(let i=from;i<to;i++){
+      const r=filtered[i];
+      const dmk=(typeof adjDateMark==="function")?adjDateMark(r["店铺款式编码"],r["日期"],true,r):"";
+      const pv=toNum(r["利润-经营利润"]);
+      const loss=!isNaN(pv)&&pv<0;          /* 净利润为 0 或空不算亏损 */
+      const trCls=[dmk?"has-adj":"",loss?"is-loss":""].filter(Boolean).join(" ");
+      b+=trCls?`<tr class="${trCls}">`:"<tr>";
+      for(const c of visibleCols){
+        const v=r[c]??"";
+        const cellStk=stkCls(c);          /* 带前导空格，和 numCls 拼接才不会黏成一个类 */
+        if(c==="图片"){
+          b+= v? `<td class="${cellStk}"><img class="thumb" src="${esc(v)}" loading="lazy" data-img="${esc(v)}" data-imgfail="thumb"></td>`
+               : `<td class="${cellStk}"><div class="thumb-ph">无图</div></td>`;
+          continue;
+        }
+        const numCls = MONEY_COLS.has(c)||PCT_COLS.has(c) ? " num":"";
+        let barCls="", barAttr="";
+        if(dataBars&&BAR_COLS.includes(c)){
+          barCls=" bar";
+          const n=toNum(v);
+          if(BAR_PN.has(c)) barCls+= (n>=0?" b-pos":" b-neg");
+          const mx=barMax[c]||0, abs=Math.abs(n);
+          if(mx>0&&!isNaN(n)&&abs>0) barAttr=` style="--w:${(abs/mx*100).toFixed(1)}%"`;
+        }
+        let inner;
+        if(MONEY_COLS.has(c)) inner=`<span class="${moneyCls(v)}">${fmtMoney(v)}</span>`;
+        else if(PCT_COLS.has(c)) inner=`<span class="pct">${fmtPct(v)}</span>`;
+        else inner=esc(v)+(COPY_COLS.has(c)&&v?`<span class="cpy" data-cpy="${esc(v)}" title="点击复制">⧉</span>`:"");
+        if(dmk&&c==="日期") inner+=dmk;
+        const click = CLICK_COLS.has(c)&&v ? " clickable" : "";
+        b+=`<td class="${(numCls+click+cellStk+barCls).trim()}"${barAttr}${CLICK_COLS.has(c)?` data-store="${esc(r.店铺名称||'')}" data-clickcol="${esc(c)}" data-clickval="${esc(v)}"`:""}>${inner}</td>`;
       }
-      const numCls = MONEY_COLS.has(c)||PCT_COLS.has(c) ? " num":"";
-      let barCls="", barAttr="";
-      if(dataBars&&BAR_COLS.includes(c)){
-        barCls=" bar";
-        const n=toNum(v);
-        if(BAR_PN.has(c)) barCls+= (n>=0?" b-pos":" b-neg");
-        const mx=barMax[c]||0, abs=Math.abs(n);
-        if(mx>0&&!isNaN(n)&&abs>0) barAttr=` style="--w:${(abs/mx*100).toFixed(1)}%"`;
-      }
-      let inner;
-      if(MONEY_COLS.has(c)) inner=`<span class="${moneyCls(v)}">${fmtMoney(v)}</span>`;
-      else if(PCT_COLS.has(c)) inner=`<span class="pct">${fmtPct(v)}</span>`;
-      else inner=esc(v)+(COPY_COLS.has(c)&&v?`<span class="cpy" data-cpy="${esc(v)}" title="点击复制">⧉</span>`:"");
-      if(dmk&&c==="日期") inner+=dmk;
-      const click = CLICK_COLS.has(c)&&v ? " clickable" : "";
-      b+=`<td class="${(numCls+click+cellStk+barCls).trim()}"${barAttr}${CLICK_COLS.has(c)?` data-clickcol="${esc(c)}" data-clickval="${esc(v)}"`:""}>${inner}</td>`;
+      b+=(typeof recCellHtml==="function"?recCellHtml(r):"<td></td>");
+      b+="</tr>";
     }
-    b+=(typeof recCellHtml==="function"?recCellHtml(r):"<td></td>");
-    b+="</tr>";
+    if(virtual) b+=spacer(total-to);
+    if(!total) b=`<tr><td colspan="${visibleCols.length+1}">没有匹配的商品 <button type="button" class="btn" data-clear-detail>清空筛选</button></td></tr>`;
+    tbody.innerHTML=b;
+    requestAnimationFrame(syncSticky);
   }
-  tbody.innerHTML=b;
-
+  if(virtual) drawVisibleRows=paintRows;
+  paintRows();
   // 汇总行（基于当前筛选的全部行，吸底常显）
   const t=computeTotals(filtered);
   let f=`<tr>`;
@@ -1693,7 +1802,7 @@ function renderTable(){
 }
 
 function renderPager(){
-  const total=filtered.length, maxPage=Math.max(1,Math.ceil(total/pageSize));
+  const total=filtered.length, maxPage=(pageSize===999999?1:Math.max(1,Math.ceil(total/pageSize)));
   $("rowCount").textContent=`共 ${total.toLocaleString()} 行（全部数据 ${ROWS.length.toLocaleString()} 行）`;
   $("pageInfo").textContent=`${page} / ${maxPage}`;
   $("pgFirst").disabled=$("pgPrev").disabled=page<=1;
@@ -1704,7 +1813,7 @@ function renderPager(){
 function buildColPop(){
   const list=$("colPopList"); let h="";
   HEADERS.forEach((hd,i)=>{
-    h+=`<label class="pitem"><input type="checkbox" data-hcol="${esc(hd)}" ${visibleCols.includes(hd)?"checked":""}><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(hd)}">${dispName(hd)}</span><span class="grp">#${i+1}</span></label>`;
+    h+=`<label class="pitem"><input type="checkbox" data-hcol="${esc(hd)}" ${visibleCols.includes(hd)?"checked":""}><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(hd)}">${esc(dispName(hd))}</span><span class="grp">#${i+1}</span></label>`;
   });
   list.innerHTML=h;
   list.onchange=e=>{
@@ -1741,7 +1850,7 @@ function filterBaseRows(excludeCol){
     if(kw){ let hit=false; for(const c of ["店铺名称","日期","店铺款式编码","商品名称","款式编码(参考)","商品简称","颜色及规格","商品类目"]){ if(String(r[c]||"").toLowerCase().includes(kw)){hit=true;break;} } if(!hit) return false; }
     for(const c in others){
       const f=others[c];
-      if(f.type==="values"){ if(!f.vals.has(r[c]||"")) return false; }
+      if(f.type==="values"){ if(!f.vals.has(f.products?window.__ops.rowKey(r):r[c]||"")) return false; }
       else if(f.type==="text"){ if(String(r[c]||"").toLowerCase().indexOf(f.text)<0) return false; }
       else if(f.type==="num"){ const n=toNum(r[c]); if(isNaN(n)||!numMatch(f,n)) return false; }
       else if(f.type==="daterange"){ const v=String(r[c]||"").slice(0,10); if(!v||v<f.a||v>f.b) return false; }
@@ -1852,7 +1961,7 @@ function showFilterPop(anchor, col){
     for(const r of base){ const v=r[col]||""; counts.set(v,(counts.get(v)||0)+1); }
     const entries=[...counts.entries()].sort((x,y)=>toNum(x[0])-toNum(y[0]));
     pop.style.minWidth="380px";
-    pop.innerHTML=`<div class="phead"><span class="title">筛选：${dispName(col)}</span></div>
+    pop.innerHTML=`<div class="phead"><span class="title">筛选：${esc(dispName(col))}</span></div>
       <div class="ptext">
         <div class="tabs"><button class="btn fptab on" id="tabCond">条件筛选</button><button class="btn fptab" id="tabVals">选项勾选（${entries.length}）</button></div>
         <div id="fpCond">
@@ -1930,7 +2039,7 @@ function showFilterPop(anchor, col){
     const dateLike=entries.length&&entries.every(([v])=>isDateStr(v));
     if(dateLike) entries.sort((x,y)=>String(x[0]).localeCompare(String(y[0])));
     else entries.sort((x,y)=>y[1]-x[1]||String(x[0]).localeCompare(String(y[0]),"zh"));
-    let h=`<div class="phead"><span class="title">筛选：${dispName(col)}（${entries.length} 项）</span></div>`;
+    let h=`<div class="phead"><span class="title">筛选：${esc(dispName(col))}（${entries.length} 项）</span></div>`;
     h+=`<div class="psearch"><input type="text" placeholder="搜索选项…" id="fpSearch"></div>`;
     h+=`<div class="plist" id="fpList">`;
     for(const [v,cnt] of entries){
@@ -2024,16 +2133,14 @@ function aggregateBy(rows,keyCol){
   const map=new Map();
   for(const r of rows){
     const k=r[keyCol]||"(空)";
-    let o=map.get(k);
-    if(!o){ o={key:k,label:k,count:0,amount:0,cost:0,profit:0,gm:0,ad:0,shopsArr:new Set(),namesArr:new Set()}; map.set(k,o); }
+    const groupKey=keyCol==='店铺款式编码'?JSON.stringify([r.店铺名称,k]):k;
+    let o=map.get(groupKey);
+    if(!o){ o={key:k,label:k,count:0,amount:0,cost:0,profit:0,gm:0,ad:0,shopsArr:new Set(),namesArr:new Set()}; map.set(groupKey,o); }
     o.count++;
     o.shopsArr.add(r["店铺名称"]||"(空)");
     o.namesArr.add(r["商品名称"]||"(无名称)");
-    let n=toNum(r["商品销售数据-商品销售金额(扣退)"]); if(!isNaN(n)) o.amount+=n;
-    n=toNum(r["商品销售数据-商品销售成本(扣退)"]); if(!isNaN(n)) o.cost+=n;
-    n=toNum(r["利润-经营利润"]); if(!isNaN(n)) o.profit+=n;
-    n=toNum(r["利润-毛利额"]); if(!isNaN(n)) o.gm+=n;
-    n=toNum(r["利润-其中：推广费"]); if(!isNaN(n)) o.ad+=n;
+    o.amount+=toNum(r[SALES_COL]); o.cost+=toNum(r["商品销售数据-商品销售成本(扣退)"]);
+    o.profit+=toNum(r["利润-经营利润"]); o.gm+=toNum(r["利润-毛利额"]); o.ad+=toNum(r["利润-其中：推广费"]);
   }
   const arr=[...map.values()];
   for(const o of arr){
@@ -2083,7 +2190,7 @@ function renderSumTable(tableId,cols,rows,sort,totLabel,markFn){
       }else if(c.shops){
         inner=r.shopsList.map(s=>`<span class="linkcell" data-drill="shopLinks" data-val="${esc(s==="(空)"?"":s)}" title="点击查看该店铺各链接的汇总">${esc(s)}</span>`).join("、");
       }else if(c.drill){
-        inner=`<span class="linkcell" data-drill="${c.drill}" data-val="${esc(r.key==="(空)"?"":r.key)}" title="点击钻取下一层">${sumCell(c,r[c.key])}</span>`;
+        inner=`<span class="linkcell" data-drill="${c.drill}" data-store="${esc(r.shopsList[0])}" data-val="${esc(r.key==="(空)"?"":r.key)}" title="点击钻取下一层">${sumCell(c,r[c.key])}</span>`;
       }else inner=sumCell(c,r[c.key]);
       /* 链接ID / 链接标题：加一键复制 */
       if((c.key==="code"||c.key==="name"||c.key==="link")&&r[c.key]&&r[c.key]!=="—"){
@@ -2116,12 +2223,13 @@ function renderSumTable(tableId,cols,rows,sort,totLabel,markFn){
 function tsum(arr){ let n=0; arr.forEach(r=>n+=r.count); return n.toLocaleString(); }
 
 function renderDateSummary(){
-  if(!ROWS.length){ $("dateSumTable").innerHTML=""; $("dateSumHint").textContent=""; paintSumChart(null,null); return; }
+  if(!ROWS.length){ $("dateSumTable").innerHTML='<tbody><tr><td>导入利润表后，可按日期、店铺或链接汇总。 <button type="button" class="btn" data-import-summary>导入利润表</button></td></tr></tbody>'; $("dateSumHint").textContent=""; paintSumChart(null,null); return; }
   let rows=ROWS;
   if(dateShops.size) rows=rows.filter(r=>dateShops.has(r["店铺名称"]||""));
   if(dateLinks.size) rows=rows.filter(r=>dateLinks.has(r["店铺款式编码"]||""));
   if(dateRange.a) rows=rows.filter(r=>(r["日期"]||"")>=dateRange.a);
   if(dateRange.b) rows=rows.filter(r=>(r["日期"]||"")<=dateRange.b);
+  if(!rows.length){ $("dateSumTable").innerHTML='<tbody><tr><td>当前范围没有匹配的商品 <button type="button" class="btn" data-clear-summary>清空筛选</button></td></tr></tbody>'; $("dateSumHint").textContent="0 行"; paintSumChart(null,null); return; }
   const keyCol=dateGroup==="shop"?"店铺名称":dateGroup==="link"?"店铺款式编码":"日期";
   const arr=aggregateBy(rows,keyCol);
   if(dateGroup==="date") arr.sort((x,y)=>x.key<y.key?-1:x.key>y.key?1:0);
@@ -2191,11 +2299,14 @@ function paintSumChart(rows,arr){
     if(host) CH.hover(host, CH.series(rows), []);
   }
 }
+function selectGroupButton(button,selected){
+  button.classList.toggle("on",selected); button.setAttribute("aria-pressed",String(selected));
+}
 /* 分组维度切换 */
 document.querySelectorAll("#dateGroupTabs .vtab").forEach(t=>t.onclick=()=>{
   if(dateGroup===t.dataset.g) return;
   dateGroup=t.dataset.g;
-  document.querySelectorAll("#dateGroupTabs .vtab").forEach(x=>x.classList.toggle("on",x===t));
+  document.querySelectorAll("#dateGroupTabs .vtab").forEach(x=>selectGroupButton(x,x===t));
   dateSort=dateGroup==="date"?{key:"date",dir:-1}:{key:"amount",dir:-1};
   renderDateSummary();
 });
@@ -2259,7 +2370,7 @@ function showRoiPop(d,label,x,y){
     <div>推广费用：<b>${fmtMoney(d.ad)}</b>　净利润：<b><span class="${d.profit>=0?"pos":"neg"}">${fmtMoney(d.profit)}</span></b></div>
     <div>扣推广利润率 =（推广费 + 净利润）÷ 成交额 = <b>${isNaN(rate)?"—":rate.toFixed(5)}</b></div>
     <div style="margin-top:6px;font-size:14px">平衡投产 = 1 ÷ ${isNaN(rate)?"—":rate.toFixed(5)} = <b style="color:var(--accent);font-size:16px">${isNaN(roi)?"—":roi.toFixed(2)}</b></div>
-    ${isNaN(roi)?'<div style="color:var(--text3);font-size:11px;margin-top:4px">扣推广利润率 ≤ 0（扣推广后仍不亏损），无平衡投产概念</div>':""}
+    ${isNaN(roi)?`<div style="color:var(--text3);font-size:var(--fs-xs);margin-top:4px">${[d.amount,d.ad,d.profit].every(Number.isFinite)?"成交额或扣推广利润率未达到计算条件":"数据不足，需要完整的成交金额、净利润和推广费"}</div>`:""}
   </div>`;
   pop.style.display="flex";
   const pw=pop.offsetWidth||300, ph=pop.offsetHeight||180;
@@ -2275,7 +2386,7 @@ $("dateSumTableWrap").addEventListener("click",e=>{
     const v=lc.dataset.val, d=lc.dataset.drill;
     if(d==="dayShops") openView({base:ROWS,stack:[{kind:"date",date:v}],group:"shop",sort:{key:"amount",dir:-1}});
     else if(d==="shopLinks") openView({base:ROWS,stack:[{kind:"shop",shop:v}],group:"date",sort:{key:"date",dir:1}});
-    else if(d==="linkDays") openView({base:ROWS,stack:[{kind:"link",code:v}],group:"date",sort:{key:"date",dir:1}});
+    else if(d==="linkDays") openView({base:ROWS,stack:[{kind:"link",code:v}],shops:[lc.dataset.store],group:"date",sort:{key:"date",dir:1}});
     return;
   }
   const th=e.target.closest("th[data-sk]"); if(!th) return;
@@ -2330,6 +2441,7 @@ function vAdjId(){
 function vShopMatch(r,s){
   const raw=r["店铺名称"]||"";
   if(raw===s) return true;
+  if(window.__ops) return false;
   const sp=window.splitShop?window.splitShop(raw):null;
   return !!(sp&&sp.shop===s);
 }
@@ -2450,7 +2562,7 @@ function renderV(){
   const info=$("dInfo");
   info.style.display="flex";
   if(f.kind==="link"||f.kind==="title"){
-    const img=(adjId&&window.imgOf&&window.imgOf(adjId))||(rows.find(r=>r["图片"])||{})["图片"]||"";
+    const img=(adjId&&window.imgOf&&window.imgOf(adjId,rows[0]?.店铺名称))||(rows.find(r=>r["图片"])||{})["图片"]||"";
     if(img){ thumb.src=img; thumb.style.display="block"; }
     const titles=[...new Set(rows.map(r=>r["商品名称"]||"").filter(Boolean))];
     const ttl=titles[0]||(window.__rec?window.__rec.title(recs[0]):"");
@@ -2459,12 +2571,12 @@ function renderV(){
       +(f.kind==="link"
         ? `<span title="${esc(ttl)}">🛒 ${esc(ttl.length>26?ttl.slice(0,26)+"…":ttl)}</span>`
         : `<span>🏷 链接ID：${esc(codesN.join("、")||"—")}</span>`)
-      +(dates.length?`<span>📅 ${dates.length>1?dates[0]+" ~ "+dates[dates.length-1]+"（"+dates.length+" 天）":dates[0]}</span>`:"")
+      +(dates.length?`<span>📅 ${esc(dates.length>1?dates[0]+" ~ "+dates[dates.length-1]+"（"+dates.length+" 天）":dates[0])}</span>`:"")
       +(recs.length?`<span style="color:var(--accent)">🎯 ${recs.length} 次调整</span>`:"")
       +(adjId?`<span class="cpy" data-cpy="${esc(adjId)}" title="复制链接ID">⧉ 复制ID</span>`:"");
   }else{
     info.innerHTML=`<span>🧾 <b>${rows.length.toLocaleString()}</b> 行</span>`
-      +`<span>📅 ${dates.length?(dates.length>1?dates[0]+" ~ "+dates[dates.length-1]:" "+dates[0]):"—"}（${dates.length} 天）</span>`
+      +`<span>📅 ${esc(dates.length?(dates.length>1?dates[0]+" ~ "+dates[dates.length-1]:" "+dates[0]):"—")}（${dates.length} 天）</span>`
       +(shopsN.length?`<span>🏪 ${shopsN.length} 家店铺</span>`:"")
       +(codesN.length?(f.kind==="link"?"":`<span>🔗 ${codesN.length} 个链接</span>`):"");
   }
@@ -2707,10 +2819,24 @@ function lfJumpToDate(wanted,step){
   V.fullMode="daily"; V.fullFocusDate=target; V.fullOpenDates.add(target); renderV();
   requestAnimationFrame(()=>{ const card=document.getElementById("lf-day-"+target); if(card){card.open=true;card.scrollIntoView({behavior:"smooth",block:"center"});} });
 }
+function lfDayGroups(rows){
+  const groups=new Map();
+  for(const r of rows){
+    const d=String(r["日期"]||"").slice(0,10);
+    if(!groups.has(d)) groups.set(d,[]);
+    groups.get(d).push(r);
+  }
+  return groups;
+}
+function dayField(rows,col){
+  if(rows.length===1) return rows[0][col]??"";
+  const sum=c=>rows.reduce((n,r)=>n+toNum(r[c]),0);
+  if(MONEY_COLS.has(col)){ const n=sum(col); return Number.isFinite(n)?n:""; }
+  if(PCT_COLS.has(col)){ const base=sum(SALES_COL), part=sum(RATE_BASE[col]); return base&&Number.isFinite(part)?part/base*100+"%":""; }
+  return [...new Set(rows.map(r=>r[col]).filter(v=>v!=null&&v!==""))].join("、");
+}
 function lfRenderDaily(rows){
-  const asc=rows.slice().sort((a,b)=>String(a["日期"]||"").localeCompare(String(b["日期"]||"")));
-  const dates=lfDateKeys(rows), desc=dates.slice().reverse(), map=new Map();
-  for(const r of asc){ const d=String(r["日期"]||"").slice(0,10); if(d&&!map.has(d)) map.set(d,r); }
+  const dates=lfDateKeys(rows), desc=dates.slice().reverse(), map=lfDayGroups(rows);
   if(!V.fullFocusDate&&dates.length) V.fullFocusDate=dates[dates.length-1];
   const numeric=new Set(HEADERS.filter(h=>lfIsNumericField(h,rows)));
   const watch=HEADERS.filter(h=>V.fullWatch.has(h)).slice(0,4);
@@ -2719,22 +2845,27 @@ function lfRenderDaily(rows){
   const recent=dates.slice(-12).reverse();
   const rail=recent.map(d=>`<button type="button" class="lf-day-chip${d===V.fullFocusDate?" on":""}${adjDates.has(d)?" has-adj":""}" data-lf-datejump="${esc(d)}" title="${adjDates.has(d)?"当天有投放调整 · ":""}${esc(d)}">${esc(d.slice(5))}${adjDates.has(d)?'<i></i>':""}</button>`).join("");
   const cards=desc.map(d=>{
-    const r=map.get(d)||{}, prevIndex=dates.indexOf(d)-1, prev=prevIndex>=0?map.get(dates[prevIndex]):null;
+    const day=map.get(d), prevIndex=dates.indexOf(d)-1, prior=map.get(dates[prevIndex])||[];
     let changedCount=0;
-    const fields=HEADERS.map(h=>{
+    const fields=day.map((r,i)=>{
+      const matches=prior.filter(row=>row["店铺名称"]===r["店铺名称"]);
+      const prev=matches.length===1?matches[0]:null;
+      const label=day.length>1?`<h4>明细 ${i+1} · ${esc(r["店铺名称"]||"店铺未填")}</h4>`:"";
+      return label+'<div class="lf-fields">'+HEADERS.map(h=>{
       const value=String(r[h]??"").trim(), previous=prev?String(prev[h]??"").trim():"";
       const changed=!!prev&&!lfSameValue(h,value,previous,numeric.has(h)); if(changed) changedCount++;
       return `<div class="lf-field" data-header="${esc(h)}" data-value="${esc(value)}" data-empty="${value?"0":"1"}" data-changed="${changed?"1":"0"}">`
         +`<span class="lf-field-name">${esc(dispName(h))}</span><span class="lf-field-value">${esc(lfFormatValue(h,value))}</span>`
         +(changed?`<span class="lf-change-tag" title="与上一有数据日期 ${esc(dates[prevIndex])} 不同">有变化</span>`:`<span class="lf-field-muted">${prev?"未变化":""}</span>`)
         +`</div>`;
+      }).join("")+"</div>";
     }).join("");
-    const watchHtml=watch.map(h=>r[h]?`<span class="lf-watch-item"><i>${esc(dispName(h))}</i><b>${esc(lfFormatValue(h,r[h]))}</b></span>`:"").filter(Boolean).join("");
+    const watchHtml=watch.map(h=>`<span class="lf-watch-item"><i>${esc(dispName(h))}</i><b>${esc(lfFormatValue(h,dayField(day,h)))}</b></span>`).join("");
     const mark=(vAdjId()&&window.adjDateMark)?window.adjDateMark(vAdjId(),d):"";
     return `<details class="lf-day" id="lf-day-${esc(d)}" data-lf-date="${esc(d)}"${V.fullOpenDates.has(d)?" open":""}>`
-      +`<summary><span class="lf-day-date">${esc(d)}</span>${mark}<span class="lf-day-change">${changedCount?changedCount+" 项变化":""}</span>`
+      +`<summary><span class="lf-day-date">${esc(d)}</span>${mark}<span>${day.length} 行 · 净利润 ${fmtMoney(dayField(day,"利润-经营利润"))}</span><span class="lf-day-change">${changedCount?changedCount+" 项变化":""}</span>`
       +`<span class="lf-watch-line">${watchHtml||'<span class="lf-watch-empty">可在“关注字段”中设置摘要</span>'}</span><span class="lf-chevron">⌄</span></summary>`
-      +`<div class="lf-fields">${fields}</div></details>`;
+      +fields+"</details>";
   }).join("");
   return `<div class="lf-shell"><div class="lf-sticky">`
     +`<div class="lf-tabs"><button type="button" class="lf-tab on" data-lf-mode="daily">每日字段</button><button type="button" class="lf-tab" data-lf-mode="trend">字段趋势</button><span class="lf-count">${dates.length} 个有数据日期</span></div>`
@@ -2783,7 +2914,7 @@ function vTableRows(rows){
       h+=`<div class="rowcard${dmk?" has-adj":""}"><div class="rdate">${esc(r["日期"]||"")}${dmk}　${esc(r["店铺名称"]||"")}　${esc(r["店铺款式编码"]||"")}${r["店铺款式编码"]?`<span class="cpy" data-cpy="${esc(r["店铺款式编码"])}" title="复制编码">⧉</span>`:""}</div><div class="kv">`;
       for(const hd of HEADERS){
         const v=r[hd]||""; if(v==="") continue;
-        h+=`<div class="item" title="${esc(hd)}: ${esc(v)}">${dispName(hd)}：<b>${esc(v)}</b></div>`;
+        h+=`<div class="item" title="${esc(hd)}: ${esc(v)}">${esc(dispName(hd))}：<b>${esc(v)}</b></div>`;
       }
       h+=`</div></div>`;
     }
@@ -2811,7 +2942,7 @@ function vTableRows(rows){
   for(const c of cols){
     const arrow=V.sort.key===c?`<span class="arrow">${V.sort.dir>0?"▲":"▼"}</span>`:`<span class="arrow" style="opacity:.25">⇅</span>`;
     const isNum=MONEY_COLS.has(c)||PCT_COLS.has(c);
-    h+=`<th class="${isNum?"num":""}" data-dcol="${esc(c)}" draggable="true" style="cursor:pointer" title="拖动调整列顺序 / 点击排序"><span class="hwrap"><span title="${esc(c)}">${dispName(c)}</span>${arrow}</span><span class="rz" data-rz="${esc(c)}" title="拖动调整列宽"></span></th>`;
+    h+=`<th class="${isNum?"num":""}" data-dcol="${esc(c)}" draggable="true" style="cursor:pointer" title="拖动调整列顺序 / 点击排序"><span class="hwrap"><span title="${esc(c)}">${esc(dispName(c))}</span>${arrow}</span><span class="rz" data-rz="${esc(c)}" title="拖动调整列宽"></span></th>`;
   }
   h+="</tr></thead><tbody>";
   for(const r of slice){
@@ -2830,7 +2961,7 @@ function vTableRows(rows){
       else if(PCT_COLS.has(c)) inner=`<span class="pct">${fmtPct(v)}</span>`;
       else inner=esc(v)+(COPY_COLS.has(c)&&v?`<span class="cpy" data-cpy="${esc(v)}" title="点击复制">⧉</span>`:"");
       if(dmk&&c==="日期") inner+=dmk;
-      h+=`<td class="${numCls}${CLICK_COLS.has(c)&&v?" clickable":""}"${CLICK_COLS.has(c)&&v?` data-clickcol="${esc(c)}" data-clickval="${esc(v)}"`:""}>${inner}</td>`;
+      h+=`<td class="${numCls}${CLICK_COLS.has(c)&&v?" clickable":""}"${CLICK_COLS.has(c)&&v?` data-store="${esc(r.店铺名称||'')}" data-clickcol="${esc(c)}" data-clickval="${esc(v)}"`:""}>${inner}</td>`;
     }
     h+="</tr>";
   }
@@ -3068,7 +3199,7 @@ $("dBody").addEventListener("click",e=>{
     if(d==="linkDays"&&cur&&cur.code===v) return;
     if(d==="dayShops"&&cur&&cur.date===v) return;
     if(d==="shopLinks"){ V.stack.push(cur&&cur.date?{kind:"shopDay",date:cur.date,shop:v}:{kind:"shop",shop:v}); }
-    else if(d==="linkDays"){ V.stack.push({kind:"link",code:v,shop:cur&&cur.shop?cur.shop:null}); }
+    else if(d==="linkDays"){ V.stack.push({kind:"link",code:v,shop:lc.dataset.store||cur?.shop}); }
     else if(d==="dayShops"){ V.stack.push({kind:"date",date:v}); }
     else return;
     V.page=1; V.sort={key:"日期",dir:1}; V.allFields=false; renderV(); return;
@@ -3152,7 +3283,7 @@ document.addEventListener("dragend",()=>{
 function updateSortInfo(){
   const sel=$("sortColSel");
   const opts=[...DEFAULT_COLS.filter(c=>HEADERS.includes(c)&&c!=="图片"), ...HEADERS.filter(h=>!DEFAULT_COLS.includes(h))];
-  sel.innerHTML=opts.map(c=>`<option value="${esc(c)}">${dispName(c)}</option>`).join("");
+  sel.replaceChildren(...opts.map(c=>new Option(dispName(c),c)));
   sel.value=sort.col; if(sel.value!==sort.col){ sel.value=opts[0]; sort.col=opts[0]; }
   $("sortDirSel").value=String(sort.dir);
 }
@@ -3162,10 +3293,16 @@ $("btnResetSort").onclick=()=>{ sort={...DEFAULT_SORT}; page=1; updateSortInfo()
 
 // 点击单元格 → 抽屉；点击图片 → 灯箱
 $("tbody").addEventListener("click",e=>{
+  if(e.target.closest("[data-clear-detail]")){ $("btnClearFilter").click(); return; }
   const img=e.target.closest("img.thumb");
   if(img){ $("lightboxImg").src=img.dataset.img; $("lightbox").style.display="flex"; return; }
   const td=e.target.closest("[data-clickcol]");
-  if(td) openDrawer(td.dataset.clickcol, td.dataset.clickval);
+  if(td?.dataset.clickcol==="店铺款式编码") openRecPanel(td.dataset.clickval,{shops:[td.dataset.store],detailRows:true});
+  else if(td) openDrawer(td.dataset.clickcol, td.dataset.clickval);
+});
+$("dateSumTable").addEventListener("click",e=>{
+  if(e.target.closest("[data-import-summary]")) $("fileInput").click();
+  if(e.target.closest("[data-clear-summary]")){ dateShops.clear(); dateLinks.clear(); updateShopBtn(); updateLinkBtn(); setDateRange("","","all"); }
 });
 // 搜索
 let searchTimer=null;
@@ -3181,7 +3318,7 @@ $("btnClearFilter").onclick=()=>{ colFilters={}; searchText=""; $("searchInput")
 $("pgFirst").onclick=()=>{page=1;renderTable();renderPager();};
 $("pgPrev").onclick=()=>{page--;renderTable();renderPager();};
 $("pgNext").onclick=()=>{page++;renderTable();renderPager();};
-$("pgLast").onclick=()=>{page=Math.max(1,Math.ceil(filtered.length/pageSize));renderTable();renderPager();};
+$("pgLast").onclick=()=>{page=(pageSize===999999?1:Math.max(1,Math.ceil(filtered.length/pageSize)));renderTable();renderPager();};
 $("pageSize").onchange=e=>{pageSize=parseInt(e.target.value,10)||100;page=1;renderTable();renderPager();};
 
 // 列选择器
@@ -3264,28 +3401,147 @@ const WINS=[[3,"3天"],[7,"7天"],[14,"14天"],[30,"30天"],[0,"全部"]];
 const el=id=>document.getElementById(id);
 const H=s=>String(s==null?"":s).replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
 const pad=n=>String(n).padStart(2,"0");
-const today=()=>{const d=new Date();return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());};
+const today=()=>{if(window.__ops) return window.__ops.today(); const d=new Date();return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());};
 function shiftDate(s,n){const p=String(s||"").split("-").map(Number);if(p.length<3||!p[0])return s;const d=new Date(p[0],p[1]-1,p[2]);d.setDate(d.getDate()+n);return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());}
 function dayDiff(a,b){if(!a||!b)return 0;const pa=a.split("-").map(Number),pb=b.split("-").map(Number);if(pa.length<3||pb.length<3)return 0;return Math.round((new Date(pb[0],pb[1]-1,pb[2])-new Date(pa[0],pa[1]-1,pa[2]))/864e5);}
 const norm=s=>String(s||"").trim().toLowerCase();
-const num=v=>{const n=toNum(v);return isNaN(n)?0:n;};
-const fm=v=>"¥"+Math.round(v||0).toLocaleString("zh-CN");
+const fm=v=>Number.isFinite(v)?"¥"+Math.round(v).toLocaleString("zh-CN"):"—";
 const fr=v=>isNaN(v)?"—":v.toFixed(2);
 
 /* ---------- 本地数据 ---------- */
-let recList=[];
-try{ recList=JSON.parse(ST.get(REC_KEY)||"[]")||[]; }catch(e){ recList=[]; }
-if(!Array.isArray(recList)) recList=[];
-recList.forEach(r=>{ if(r.gstat==="未完成") r.gstat="进行中"; });
-/* 调整计划：先记下打算怎么调，确认「已调整」后才转成调整记录；计划本身不带时间 */
-let planList=[];
-try{ planList=JSON.parse(ST.get(PLAN_KEY)||"[]")||[]; }catch(e){ planList=[]; }
-if(!Array.isArray(planList)) planList=[];
-const savePlans=()=>{ try{ ST.set(PLAN_KEY, JSON.stringify(planList)); }catch(e){ toast("本地存储已满，建议删掉部分计划"); } };
+let recList=[], planList=[], ledgerOpen, ledgerRead=0, ledgerApplied=0;
+const chromeLedger=window.ST?.backend==="chrome";
+const ledgerChannel=!chromeLedger&&typeof BroadcastChannel!=="undefined"?new BroadcastChannel("adlog-ledger"):null;
+function ledgerRows(raw){
+  const rows=JSON.parse(raw||"[]");
+  if(!Array.isArray(rows)) throw new Error("台账格式异常，请检查备份");
+  return rows.map(row=>row.gstat==="未完成"?{...row,gstat:"进行中"}:row);
+}
+function openLedgerDb(){
+  if(!ledgerOpen) ledgerOpen=new Promise((resolve,reject)=>{
+    const req=indexedDB.open("adlog_ledger",1);
+    req.onupgradeneeded=()=>{
+      const legacy=[ledgerRows(ST.get(REC_KEY)),ledgerRows(ST.get(PLAN_KEY))];
+      ["records","plans"].forEach((name,i)=>{
+        const store=req.result.createObjectStore(name,{keyPath:"id"});
+        const ids=new Set();
+        for(const row of legacy[i]){
+          let id=String(row.id??"");
+          if(!id||ids.has(id)) id=newLedgerId();
+          ids.add(id); store.add({...row,id});
+        }
+      });
+    };
+    req.onerror=()=>reject(req.error);
+    req.onsuccess=()=>resolve(req.result);
+  }).catch(error=>{ledgerOpen=null; throw error;});
+  return ledgerOpen;
+}
+// 每个操作都读取同一事务内的最新版，只提交涉及的 ID。扩展与云同步共用写锁。
+async function ledgerTransaction(change){
+  if(chromeLedger){
+    return navigator.locks.request("adlog-ledger",{mode:change?"exclusive":"shared"},async()=>{
+      const kv=await chrome.storage.local.get([REC_KEY,PLAN_KEY]);
+      const state={records:ledgerRows(kv[REC_KEY]),plans:ledgerRows(kv[PLAN_KEY])};
+      const result=change?.(state);
+      if(change){
+        const patch={};
+        for(const [key,rows] of [[REC_KEY,state.records],[PLAN_KEY,state.plans]]){
+          const text=JSON.stringify(rows);
+          if(text!==(kv[key]||"[]")) patch[key]=text;
+        }
+        if(Object.keys(patch).length) await chrome.storage.local.set(patch);
+      }
+      return {state,result};
+    });
+  }
+  const db=await openLedgerDb();
+  return new Promise((resolve,reject)=>{
+    const names=["records","plans"], tx=db.transaction(names,change?"readwrite":"readonly");
+    const state={}, original={}; let result, failure;
+    for(const name of names){
+      const req=tx.objectStore(name).getAll();
+      req.onsuccess=()=>{
+        state[name]=req.result;
+        if(!change||!state.records||!state.plans) return;
+        try{
+          for(const n of names) original[n]=new Map(state[n].map(r=>[String(r.id),r]));
+          result=change(state);
+          for(const n of names){
+            const store=tx.objectStore(n), old=original[n];
+            for(const row of state[n]){
+              const id=String(row.id);
+              if(row!==old.get(id)) store.put({...row,id});
+              old.delete(id);
+            }
+            for(const id of old.keys()) store.delete(id);
+          }
+        }catch(error){ failure=error; tx.abort(); }
+      };
+    }
+    tx.oncomplete=()=>resolve({state,result});
+    tx.onabort=()=>reject(failure||tx.error||new Error("台账写入中断，请重试"));
+  });
+}
+function ledgerError(error){
+  const msg="台账操作未完成："+(error.message||error);
+  if(el("recModal").classList.contains("show")) hint(msg,true);
+  toast(msg,"err");
+}
+function ledgerHandler(fn){
+  return async function(event){
+    try{ await fn(event); }catch(error){ ledgerError(error); }
+  };
+}
+function formSubmit(fn){
+  return ledgerHandler(async()=>{
+    if(el("rmSave").disabled) return;
+    el("rmSave").disabled=el("rmToList").disabled=true;
+    try{ await fn(); }finally{ el("rmSave").disabled=el("rmToList").disabled=false; }
+  });
+}
+async function loadLedger(change){
+  const seq=++ledgerRead;
+  const {state,result}=await ledgerTransaction(change);
+  if(change) ledgerChannel?.postMessage("changed");
+  if(seq>ledgerApplied){
+    ledgerApplied=seq;
+    recList=state.records; planList=state.plans; _ridx=null;
+    renderPlanList(); refreshAll();
+  }
+  return result;
+}
+function editLedgerRow(rows,expected,patch){
+  const i=rows.findIndex(r=>String(r.id)===String(expected.id));
+  if(i<0||JSON.stringify(rows[i])!==JSON.stringify(expected)) throw new Error("其他页面已修改这条数据，请重新打开核对");
+  if(patch) rows[i]={...rows[i],...patch,updatedAt:new Date().toISOString()};
+  else rows.splice(i,1);
+}
+function importLedger(state,records,plans){
+  const ids=new Set(state.records.map(r=>String(r.id)));
+  const done=new Set(state.records.filter(r=>r.planId).map(r=>String(r.planId)));
+  let add=0,addPlan=0;
+  for(const r of records){
+    if(!r?.linkId) continue;
+    const id=String(r.id||newLedgerId());
+    if(ids.has(id)||(r.planId&&done.has(String(r.planId)))) continue;
+    ids.add(id); if(r.planId) done.add(String(r.planId));
+    state.records.push({...r,id}); add++;
+  }
+  state.plans=state.plans.filter(p=>!done.has(String(p.id)));
+  const pending=new Set(state.plans.map(p=>String(p.id)));
+  for(const p of plans){
+    if(!p?.linkId||!p.id) continue;
+    const id=String(p.id);
+    if(pending.has(id)||done.has(id)) continue;
+    pending.add(id); state.plans.push({...p,id}); addPlan++;
+  }
+  return {add,addPlan};
+}
+const newLedgerId=()=>globalThis.crypto?.randomUUID?.()||Date.now()+"_"+Math.random().toString(36).slice(2);
 let lgSelected=new Set();
 let shops={"PDD":[],"抖音":[],"淘宝":[]};
 try{ Object.assign(shops, JSON.parse(ST.get(SHOP_KEY)||"{}")); }catch(e){}
-const saveRecs=()=>{ try{ ST.set(REC_KEY, JSON.stringify(recList)); }catch(e){ toast("本地存储已满，建议删除部分记录"); } };
 let prefs={win:7};
 try{ Object.assign(prefs, JSON.parse(ST.get(PREF_KEY)||"{}")); }catch(e){}
 const savePrefs=()=>{ try{ ST.set(PREF_KEY, JSON.stringify(prefs)); }catch(e){} };
@@ -3333,6 +3589,27 @@ applyViewPrefs();
 
 /* ---------- 索引 ---------- */
 let _ridx=null, _pidx=null, _pkey="";
+let identityRows, directory;
+function products(){
+  if(identityRows!==ROWS){
+    identityRows=ROWS;
+    directory=window.__ops?.directory(ROWS);
+  }
+  return directory;
+}
+function recordKey(r){ return products()?.resolve(r)??norm(r.linkId); }
+function rowKey(r){ return window.__ops?.rowKey(r)??norm(r.店铺款式编码); }
+function storeScope(rec){
+  const name=products()?.names.get(recordKey(rec));
+  return name!==undefined?[name]:rec.shop?[shopLabel(rec)]:[];
+}
+function drawerRecords(id){
+  const shops=V?.scope?.shops;
+  const selected=shops?.size?[...shops]:vTop()?.shop?[vTop().shop]:[];
+  if(!selected.length) return recsOf(id);
+  const keys=new Set(selected.map(shop=>recordKey({linkId:id,shop})));
+  return recsOf(id).filter(r=>keys.has(recordKey(r)));
+}
 function recIdx(){
   if(_ridx) return _ridx;
   const m=new Map();
@@ -3385,22 +3662,13 @@ function normImgKey(k){
   return (m?m[1]:s).trim().toLowerCase();
 }
 window.normImgKey=normImgKey;
-(function seedOnce(){
+async function seedOnce(){
   const sd=window.__SEED__;
   if(!sd) return;
   let done="";
   try{ done=ST.get(SEED_KEY)||""; }catch(e){}
   if(done==="1") return;
-  let add=0;
-  if(Array.isArray(sd.records)){
-    const has=new Set(recList.map(r=>String(r.id)));
-    for(const r of sd.records){
-      if(!r||!r.linkId) continue;
-      const id=String(r.id||(Date.now()+"_"+Math.random().toString(36).slice(2,7)));
-      if(has.has(id)) continue;
-      has.add(id); recList.push(Object.assign({},r,{id})); add++;
-    }
-  }
+  const {add}=await loadLedger(s=>importLedger(s,sd.records||[],[]));
   if(sd.shops&&typeof sd.shops==="object"){
     for(const p of Object.keys(sd.shops)){
       const arr=Array.isArray(sd.shops[p])?sd.shops[p]:[];
@@ -3415,11 +3683,10 @@ window.normImgKey=normImgKey;
       if(key&&!linkImgs[key]) linkImgs[key]=v;
     }
   }
-  if(add){ saveRecs(); _ridx=null; }
   saveShops(); saveImgs();
   try{ ST.set(SEED_KEY,"1"); }catch(e){}
   window.__SEED_ADDED__=add;
-})();
+}
 const IMG_COLS=["图片","商品图片","主图","图片链接","商品主图","主图链接"];
 const rowImg=r=>{ for(const k of IMG_COLS){ const v=String(r[k]||"").trim(); if(v) return v; } return ""; };
 window.syncLinkImages=function(){
@@ -3429,11 +3696,15 @@ window.syncLinkImages=function(){
     const id=String(r["店铺款式编码"]||"").trim();
     const img=rowImg(r);
     if(!id||!img) continue;
-    if(linkImgs[id]!==img){ linkImgs[id]=img; changed=true; }
+    const key=rowKey(r);
+    if(linkImgs[key]!==img){ linkImgs[key]=img; changed=true; }
   }
   if(changed) saveImgs();
 };
-function imgOf(linkId){
+function imgOf(linkId,shop){
+  const key=recordKey({linkId,shop});
+  if(linkImgs[key]) return linkImgs[key];
+  if(products()?.byCode.get(norm(linkId))?.size>1) return "";
   const k=String(linkId||"").trim();
   if(!k) return "";
   if(linkImgs[k]) return linkImgs[k];
@@ -3452,9 +3723,9 @@ function profitIdx(){
   if(_pidx&&_pkey===key) return _pidx;
   const m=new Map();
   for(const r of ROWS){
-    const k=norm(r["店铺款式编码"]); if(!k) continue;
+    const k=rowKey(r); if(!k) continue;
     const d=String(r["日期"]||"").slice(0,10); if(!d) continue;
-    const o={date:d,amt:num(r["商品销售数据-商品销售金额(扣退)"]),prof:num(r["利润-经营利润"]),ad:num(r["利润-其中：推广费"])};
+    const o={date:d,amt:toNum(r[SALES_COL]),prof:toNum(r["利润-经营利润"]),ad:toNum(r["利润-其中：推广费"])};
     if(!m.has(k)) m.set(k,[]);
     m.get(k).push(o);
   }
@@ -3470,40 +3741,49 @@ function agg(rows){
   return {amt,prof,ad,days:ds.size,roi:calcRoi(amt,ad,prof),pr:amt>0?prof/amt:NaN,avgAmt:amt/d,avgProf:prof/d,avgAd:ad/d};
 }
 function effect(rec){
-  const rows=profitIdx().get(norm(rec.linkId));
+  const rows=profitIdx().get(recordKey(rec));
   const adj=String(rec.time||"").slice(0,10);
   if(!rows||!rows.length||!adj) return null;
   const last=rows[rows.length-1].date;
   let prev,next,elapsed,complete=true;
   if(winDays>0){
-    const ps=shiftDate(adj,-winDays), ne=shiftDate(adj,winDays);
+    const ps=shiftDate(adj,-winDays), ne=shiftDate(adj,winDays+1);
     prev=rows.filter(r=>r.date>=ps&&r.date<adj);
-    next=rows.filter(r=>r.date>=adj&&r.date<ne);
+    next=rows.filter(r=>r.date>adj&&r.date<ne&&r.date<today());
     /* 观察期按自然日算：数据覆盖到的最后一天与今天取较早者，某天无成交记录不算「未观察」 */
-    const availEnd=shiftDate(last,1), todayEnd=shiftDate(today(),1);
+    const availEnd=shiftDate(last,1), todayEnd=today();
     const endLimit=availEnd<todayEnd?availEnd:todayEnd;
-    elapsed=Math.max(0,Math.min(winDays,dayDiff(adj,endLimit)));
+    elapsed=Math.max(0,Math.min(winDays,dayDiff(adj,endLimit)-1));
     complete=elapsed>=winDays;
   }else{
     prev=rows.filter(r=>r.date<adj);
-    next=rows.filter(r=>r.date>=adj);
+    next=rows.filter(r=>r.date>adj&&r.date<today());
     elapsed=Math.max(0,dayDiff(adj,shiftDate(last,1)));
   }
   const p=agg(prev), n=agg(next);
-  return {prev:p,next:n,complete,elapsed,adj,ok:p.days>0&&n.days>0};
+  const overlap=recsOf(rec.linkId).some(other=>{
+    if(other.id===rec.id || recordKey(other)!==recordKey(rec)) return false;
+    const date=String(other.time||'').slice(0,10);
+    return date && date<=last && (!winDays || Math.abs(dayDiff(adj,date))<=winDays);
+  });
+  return {prev:p,next:n,complete,elapsed,adj,overlap,ok:p.days>0&&n.days>0&&[p.prof,n.prof].every(Number.isFinite)};
 }
 function verdict(rec,m){
-  if(!m) return {k:"no",t:ROWS.length?"该链接无利润数据":"未导入数据",cls:"v-no"};
-  if(!m.ok) return {k:"no",t:"前后数据不足",cls:"v-no"};
-  if(winDays>0&&!m.complete) return {k:"watch",t:`观察中 ${m.elapsed}/${winDays}天`,cls:"v-watch"};
-  /* 判据：观察期平均利润率（Σ经营利润÷Σ成交金额，按成交额加权）的百分点变化 */
-  if(!(m.prev.amt>0)||!(m.next.amt>0)) return {k:"no",t:"观察期无成交",cls:"v-no"};
-  const a=m.prev.pr,b=m.next.pr;
-  if(isNaN(a)||isNaN(b)) return {k:"no",t:"利润率不可比",cls:"v-no"};
-  const d=(b-a)*100, p=(d>=0?"+":"")+d.toFixed(1)+"pp";
-  if(d>=1) return {k:"up",t:"有效 "+p,cls:"v-up"};
-  if(d<=-1) return {k:"down",t:"无效 "+p,cls:"v-down"};
-  return {k:"flat",t:"持平 "+p,cls:"v-flat"};
+  const result=(k,t)=>({k,t,cls:'v-'+k});
+  if(!m) return result('no',ROWS.length?'店铺或链接未匹配':'未导入数据');
+  if(winDays&&!m.complete) return result('watch','观察中 '+m.elapsed+'/'+winDays+' 天');
+  if(!m.ok || (winDays && (m.prev.days<winDays || m.next.days<winDays))) return result('no','前后数据不足');
+  if(m.overlap) return result('watch','同期有其他调整');
+  const {prev,next}=m, goal=rec.goal||'净利润';
+  if(['新品测试','异常排查'].includes(goal)) return result('watch',goal+' · 人工复查');
+  const rate=goal==='利润率';
+  const diff=rate?(next.pr-prev.pr)*100:next.avgProf-prev.avgProf;
+  if(!Number.isFinite(diff)) return result('no','利润率不可比');
+  const change=Math.round(diff*100)/100;
+  const text=(rate?'利润率 ':'日均净利 ')+(change>=0?'+':'')+change.toFixed(2)+(rate?'pp':' 元');
+  if(goal==='放量增长' && !(next.avgAmt>prev.avgAmt && change>0) && (next.avgAmt>prev.avgAmt || change>0)) return result('watch','部分达到 · '+text);
+  if(goal==='放量增长' && ![next.avgAmt,prev.avgAmt].every(Number.isFinite)) return result('no','成交数据不足');
+  return result(change>0?'up':change<0?'down':'flat',text);
 }
 
 /* ---------- 抽屉内联动：该链接的投放调整 ---------- */
@@ -3517,10 +3797,10 @@ function adjChipHtml(r){
     +`<b>${d}</b> ${it}${ba}<span class="jc ${vd.k}">${H(vd.t)}</span></button>`;
 }
 /* 某天是否改过 → 表格里给那天打标 */
-window.adjDateMark=function(linkId,date,compact){
+window.adjDateMark=function(linkId,date,compact,row){
   const k=String(date||"").slice(0,10);
   if(!k||!linkId) return "";
-  const rs=recsOf(linkId).filter(r=>String(r.time||"").slice(0,10)===k);
+  const rs=(row?recsOf(linkId).filter(r=>recordKey(r)===rowKey(row)):drawerRecords(linkId)).filter(r=>String(r.time||"").slice(0,10)===k);
   if(!rs.length) return "";
   const tip=rs.map(r=>{
     const it=r.item||r.plan||"调整";
@@ -3536,7 +3816,7 @@ window.renderDAdj=function(linkId,title,shop,platform){
   const id=String(linkId||"").trim();
   dAdjLink=id;
   if(!id){ box.style.display="none"; box.innerHTML=""; return; }
-  const rs=recsOf(id);
+  const rs=drawerRecords(id);
   box.style.display="block";
   const addBtn=`<button class="dadj-add" data-adj-new="${H(id)}" data-adj-title="${H(title||"")}" data-adj-shop="${H(shop||"")}" data-adj-platform="${H(platform||"")}">＋ 记一笔</button>`;
   if(!rs.length){
@@ -3580,8 +3860,8 @@ document.addEventListener("click",e=>{
 /* ---------- 利润明细表：最近调整列 ---------- */
 window.recCellHtml=function(r){
   const id=String(r["店铺款式编码"]||"").trim();
-  const rs=recsOf(id);
-  const attr=`data-rec-link="${H(id)}"`;
+  const rs=recsOf(id).filter(rec=>recordKey(rec)===rowKey(r));
+  const attr=`data-store="${H(r.店铺名称||'')}" data-rec-link="${H(id)}"`;
   if(!rs.length) return `<td class="reccell empty" ${attr}><span class="rc-plus">＋ 记一笔</span></td>`;
   const last=rs[0];
   const gap=dayDiff(String(last.time||"").slice(0,10),today());
@@ -3597,7 +3877,7 @@ window.recCellHtml=function(r){
 document.getElementById("tbody").addEventListener("click",e=>{
   const td=e.target.closest("td.reccell"); if(!td) return;
   e.stopPropagation();
-  openRecPanel(td.dataset.recLink);
+  openRecPanel(td.dataset.recLink,{shops:[td.dataset.store]});
 });
 
 /* ================= 折线图：抽屉 / 记录面板共用 ================= */
@@ -3620,10 +3900,8 @@ function dailySeries(rows){
   for(const r of rows||[]){
     const d=String(r["日期"]||"").slice(0,10); if(!d) continue;
     let o=m.get(d); if(!o){ o={date:d,amt:0,prof:0,gl:0,ad:0}; m.set(d,o); }
-    const a=toNum(r["商品销售数据-商品销售金额(扣退)"]); if(!isNaN(a)) o.amt+=a;
-    const p2=toNum(r["利润-经营利润"]); if(!isNaN(p2)) o.prof+=p2;
-    const g2=toNum(r["利润-毛利额"]); if(!isNaN(g2)) o.gl+=g2;
-    const d2=toNum(r["利润-其中：推广费"]); if(!isNaN(d2)) o.ad+=d2;
+    o.amt+=toNum(r[SALES_COL]); o.prof+=toNum(r["利润-经营利润"]);
+    o.gl+=toNum(r["利润-毛利额"]); o.ad+=toNum(r["利润-其中：推广费"]);
   }
   const arr=[...m.values()].sort((x,y)=>x.date.localeCompare(y.date));
   for(const o of arr) o.roi=calcRoi(o.amt,o.ad,o.prof);
@@ -3676,8 +3954,8 @@ function chartSvg(series,opt){
   }
   const n=series.length, step=Math.max(1,Math.ceil((n-1)/6));
   let xl="";
-  for(let i=0;i<n;i+=step) xl+=`<text x="${x(i).toFixed(1)}" y="${H0-9}" text-anchor="middle" font-size="9.5" style="fill:var(--text3)">${series[i].date.slice(5)}</text>`;
-  if((n-1)%step!==0) xl+=`<text x="${x(n-1).toFixed(1)}" y="${H0-9}" text-anchor="middle" font-size="9.5" style="fill:var(--text3)">${series[n-1].date.slice(5)}</text>`;
+  for(let i=0;i<n;i+=step) xl+=`<text x="${x(i).toFixed(1)}" y="${H0-9}" text-anchor="middle" font-size="9.5" style="fill:var(--text3)">${H(series[i].date.slice(5))}</text>`;
+  if((n-1)%step!==0) xl+=`<text x="${x(n-1).toFixed(1)}" y="${H0-9}" text-anchor="middle" font-size="9.5" style="fill:var(--text3)">${H(series[n-1].date.slice(5))}</text>`;
   const dmap=new Map(); series.forEach((p,i)=>dmap.set(p.date,i));
   let mk=""; const seen=new Set();
   for(const m of marks){
@@ -3691,14 +3969,19 @@ function chartSvg(series,opt){
   let lines="",dots="";
   for(const m of mets){
     const yf=m.axis===2?yR:yL;
-    const pts=series.map((p,i)=>`${x(i).toFixed(1)},${yf(p[m.k]).toFixed(1)}`).join(" ");
+    let connected=false, path="";
+    series.forEach((p,i)=>{
+      if(!Number.isFinite(p[m.k])){ connected=false; return; }
+      path+=(connected?"L":"M")+x(i).toFixed(1)+","+yf(p[m.k]).toFixed(1); connected=true;
+    });
     const dash=m.k==="ad"?' stroke-dasharray="4 3" opacity=".9"':"";
-    lines+=`<polyline points="${pts}" fill="none" style="stroke:${m.color}" stroke-width="${m.k==="prof"?1.9:1.5}"${dash} pointer-events="none"/>`;
+    lines+=`<path d="${path}" fill="none" style="stroke:${m.color}" stroke-width="${m.k==="prof"?1.9:1.5}"${dash} pointer-events="none"/>`;
   }
   if(n<=48){
     for(const m of mets){
       const yf=m.axis===2?yR:yL;
       series.forEach((p,i)=>{
+        if(!Number.isFinite(p[m.k])) return;
         dots+=`<circle cx="${x(i).toFixed(1)}" cy="${yf(p[m.k]).toFixed(1)}" r="2.2" style="fill:${m.color}" pointer-events="none"/>`;
       });
     }
@@ -3764,11 +4047,11 @@ function attachChartHover(host, series, marks){
     const px=pts[bi][0], p=series[bi]||{};
     cross.style.display="";
     line.setAttribute("x1",px); line.setAttribute("x2",px);
-    dotEls.forEach((c,j)=>{ c.setAttribute("cx",px); c.setAttribute("cy",pts[bi][j+1]); });
+    dotEls.forEach((c,j)=>{ const y=pts[bi][j+1]; c.style.display=y==null?"none":""; if(y!=null){c.setAttribute("cx",px); c.setAttribute("cy",y);} });
 
     const dt=new Date(String(p.date||"")+"T00:00:00");
     const wd=isNaN(dt.getTime())?"":" 周"+CH_WEEK[dt.getDay()];
-    let h=`<div class="hd">${String(p.date||"").slice(5)}${wd}</div>`;
+    let h=`<div class="hd">${H(String(p.date||"").slice(5))}${wd}</div>`;
     mets.forEach((m,j)=>{
       const meta=CHART_MET_MAP[m]; if(!meta) return;
       h+=`<div class="r"><span><i class="dot" style="background:${colors[j]||meta.color}"></i>${meta.label}</span><b>${meta.f(p[m])}</b></div>`;
@@ -3828,8 +4111,8 @@ function mc(label,a,b,f,pp){  let d;
 }
 function metricsHtml(m){
   if(!m) return `<div class="rphint" style="padding:10px">${ROWS.length?"该链接在利润表中暂无数据":"未导入利润表，导入后自动出现前后对比"}</div>`;
-  if(!m.ok) return `<div class="rphint" style="padding:10px">调整前或调整后暂无成交数据（可能早于/晚于导入的 CSV 时间范围），无法对比</div>`;
-  return `<div class="rc-metrics">
+  if(!m.ok) return `<div class="rphint" style="padding:10px">前后净利润数据不足。调整日单列，从次日开始观察。</div>`;
+  return `<small>调整日单列，从次日观察 · 前 ${m.prev.days} 天 / 后 ${m.next.days} 天有记录</small><div class="rc-metrics">
     ${mc("日均成交",m.prev.avgAmt,m.next.avgAmt,fm)}
     ${mc("日均净利润",m.prev.avgProf,m.next.avgProf,fm)}
     ${mc("日均推广费",m.prev.avgAd,m.next.avgAd,fm)}
@@ -3844,7 +4127,7 @@ function cardHtml(r){
   const chg=(r.before||r.after)
     ? `<div class="rc-chg"><span class="rc-field">${H(r.item||"调整")}</span>${r.before?`<span class="rc-before">${H(r.before)}</span>`:""}${r.before&&r.after?`<span class="rc-arrow">→</span>`:""}${r.after?`<span class="rc-after">${H(r.after)}</span>`:""}</div>`
     : `<div class="rc-chg"><span class="rc-field">${H(r.item||"调整")}</span><span class="rc-after">${H(r.plan||"")}</span></div>`;
-  const img=imgOf(r.linkId);
+  const img=imgOf(r.linkId,storeScope(r)[0]);
   const thumb=img?`<img class="rc-thumb" src="${H(img)}" loading="lazy" alt="" data-img="${H(img)}" data-imgfail="hide">`:"";
   return `<div class="rcard" data-rid="${H(r.id)}">
     ${thumb}
@@ -3870,34 +4153,32 @@ function cardHtml(r){
     </div>
   </div>`;
 }
-document.addEventListener("click",e=>{
+document.addEventListener("click",ledgerHandler(async e=>{
   const b=e.target.closest("[data-act]"); if(!b) return;
   const card=b.closest("[data-rid]"); if(!card) return;
   const r=recList.find(x=>String(x.id)===card.dataset.rid); if(!r) return;
   const act=b.dataset.act;
   if(act==="edit"){ openForm(r); }
   else if(act==="del"){
-    const idx=recList.indexOf(r);
     const label=[String(r.time||"").slice(0,10), r.title||r.product||"", r.item||""].filter(Boolean).join(" · ");
-    recList=recList.filter(x=>x!==r); saveRecs(); _ridx=null; refreshAll();
-    toast(`已删除：${label}`, {kind:"warn", action:{label:"撤销", fn:()=>{
-      recList.splice(Math.max(0,Math.min(idx,recList.length)),0,r);
-      saveRecs(); _ridx=null; refreshAll(); toast("已恢复这条记录",{kind:"ok"});
-    }}});
+    await loadLedger(s=>editLedgerRow(s.records,r,null));
+    toast(`已删除：${label}`, {kind:"warn", action:{label:"撤销", fn:ledgerHandler(async()=>{
+      await loadLedger(s=>importLedger(s,[r],[])); toast("已恢复这条记录",{kind:"ok"});
+    })}});
   }
   else if(act==="toggle"){
-    r.gstat=(r.gstat||"进行中")==="进行中"?"已完成":"进行中";
-    saveRecs(); toast("状态："+r.gstat); refreshAll();
+    const gstat=(r.gstat||"进行中")==="进行中"?"已完成":"进行中";
+    await loadLedger(s=>editLedgerRow(s.records,r,{gstat})); toast("状态："+gstat);
   }
-  else if(act==="trend"){ openRecPanel(r.linkId); }
-});
+  else if(act==="trend"){ openRecPanel(r.linkId,{shops:storeScope(r)}); }
+}));
 
 /* ---------- 台账：以「链接」为主体（一个链接一块，块内是该链接的调整流水） ---------- */
 function ledgerGroups(){
   const list=ledgerList();
   const map=new Map();
   for(const r of list){
-    const k=norm(r.linkId)||("_"+String(r.id||""));
+    const k=recordKey(r)||("_"+String(r.id||""));
     let g=map.get(k);
     if(!g){ g={key:k,linkId:String(r.linkId||""),recs:[]}; map.set(k,g); }
     g.recs.push(r);
@@ -3911,8 +4192,8 @@ function ledgerGroups(){
 function pwCardHtml(g){
   const rs=g.recs, last=rs[0];
   const id=String(g.linkId||"");
-  const selected=id&&lgSelected.has(norm(id));
-  const img=id?imgOf(id):"";
+  const selected=id&&lgSelected.has(g.key);
+  const img=id?imgOf(id,storeScope(last)[0]):"";
   const name=last.title||last.product||"（未填标题）";
   const gap=dayDiff(String(last.time||"").slice(0,10),today());
   const when=gap<=0?"今天":gap===1?"昨天":gap+"天前";
@@ -3934,8 +4215,8 @@ function pwCardHtml(g){
     return `<div class="pw-kv"><span class="k">${label}</span><span class="v">${f(a)}<span class="arw">→</span>${f(b)}</span><span class="d ${cls}">${(d>=0?"+":"")+d.toFixed(dec)+unit}</span></div>`;
   };
   const kvs=(m&&m.ok)?kv("净利润",m.prev.avgProf,m.next.avgProf,fm)+kv("利润率",m.prev.pr,m.next.pr,fPr,true):"";
-  return `<div class="pw-card${selected?" is-selected":""}" data-open-link="${H(id)}" data-lk="${H(id)}" title="点击查看趋势图与全部调整记录">
-    <div class="pw-media">${media}${id?`<label class="pw-select" title="选择该商品及其全部历史调整记录"><input type="checkbox" data-lg-select="${H(norm(id))}" aria-label="选择商品 ${H(name)}"${selected?" checked":""}><span>选择</span></label>`:""}${rs.length>1?`<span class="pw-cnt" title="该链接共有 ${rs.length} 次调整">${rs.length} 次</span>`:""}<span class="pw-hint">点击看趋势与全部记录</span></div>
+  return `<div class="pw-card${selected?" is-selected":""}" data-store-list="${H(JSON.stringify(storeScope(last)))}" data-open-link="${H(id)}" data-lk="${H(g.key)}" title="点击查看趋势图与全部调整记录">
+    <div class="pw-media">${media}${id?`<label class="pw-select" title="选择该商品及其全部历史调整记录"><input type="checkbox" data-lg-select="${H(g.key)}" aria-label="选择商品 ${H(name)}"${selected?" checked":""}><span>选择</span></label>`:""}${rs.length>1?`<span class="pw-cnt" title="该链接共有 ${rs.length} 次调整">${rs.length} 次</span>`:""}<span class="pw-hint">点击看趋势与全部记录</span></div>
     <div class="pw-body">
       <div class="pw-name">${H(name)}</div>
       <div class="pw-id">ID ${H(id||"—")}${id?`<span class="cpy" data-cpy="${H(id)}" title="复制链接ID">⧉</span>`:""}</div>
@@ -3950,18 +4231,18 @@ function pwCardHtml(g){
 function jumpToAdj(date, linkId){
   const d=String(date||"").slice(0,10);
   const key=norm(linkId);
-  const dayList=recList.filter(r=>String(r.time||"").slice(0,10)===d);
+  const dayList=(linkId?drawerRecords(linkId):recList).filter(r=>String(r.time||"").slice(0,10)===d);
   const hit=key?dayList.filter(r=>norm(r.linkId)===key):dayList;
   if(!hit.length){ toast("这条调整记录已不存在",{kind:"warn"}); return; }
   try{ closeDrawer(); }catch(e){}
   switchView("ledger");
   /* 台账默认只看近30天，不放开时段就可能看不到目标记录 */
   lgRange="all"; lgShops=new Set(); lgVerdict=""; lgStatus=""; lgKw="";
-  const rg=el("lgRange"); if(rg) rg.querySelectorAll(".vtab").forEach(x=>x.classList.toggle("on",x.dataset.r==="all"));
+  const rg=el("lgRange"); if(rg) rg.querySelectorAll(".vtab").forEach(x=>selectGroupButton(x,x.dataset.r==="all"));
   const vd=el("lgVerdict"), st=el("lgStatus"), se=el("lgSearch");
   if(vd) vd.value=""; if(st) st.value=""; if(se) se.value="";
   paintLgShopBtn(); paintLgFilters(); renderLedger();
-  const lk=String(hit[0].linkId||"");
+  const lk=recordKey(hit[0]);
   const card=[...el("lgList").querySelectorAll("[data-lk]")].find(c=>c.dataset.lk===lk);
   if(card){
     card.scrollIntoView({block:"center",behavior:"smooth"});
@@ -3981,7 +4262,7 @@ document.addEventListener("click",e=>{
   const op=e.target.closest("[data-open-link]");
   if(!op) return;
   e.preventDefault(); e.stopPropagation();
-  if(op.dataset.openLink) openRecPanel(op.dataset.openLink);
+  if(op.dataset.openLink) openRecPanel(op.dataset.openLink,{shops:JSON.parse(op.dataset.storeList||"[]")});
 },true);
 
 /* ---------- 窗口胶囊 ---------- */
@@ -4021,7 +4302,7 @@ function renderLedger(){
   const list=groups.list;
   let up=0,down=0,flat=0,watch=0,no=0;
   for(const r of list){ const k=verdict(r,effect(r)).k; if(k==="up")up++; else if(k==="down")down++; else if(k==="flat")flat++; else if(k==="watch")watch++; else no++; }
-  const links=new Set(list.map(r=>norm(r.linkId)).filter(Boolean)).size;
+  const links=new Set(list.map(recordKey).filter(Boolean)).size;
   const f=(label,text,cls)=>`<div class="stat"><div class="label">${label}</div><div class="val ${cls||""}">${text}</div></div>`;
   el("lgStats").innerHTML=
     f("调整次数",list.length.toLocaleString())+
@@ -4039,10 +4320,10 @@ function renderLedger(){
   paintLgBulkBar(groups.gs);
 }
 function paintLgBulkBar(visibleGroups){
-  const existing=new Set(recList.map(r=>norm(r&&r.linkId)).filter(Boolean));
+  const existing=new Set(recList.map(r=>recordKey(r)).filter(Boolean));
   for(const key of lgSelected){ if(!existing.has(key)) lgSelected.delete(key); }
-  const visible=new Set((visibleGroups||[]).map(g=>norm(g.linkId)).filter(Boolean));
-  const recordCount=recList.filter(r=>lgSelected.has(norm(r&&r.linkId))).length;
+  const visible=new Set((visibleGroups||[]).map(g=>g.key).filter(Boolean));
+  const recordCount=recList.filter(r=>lgSelected.has(recordKey(r))).length;
   const allVisible=visible.size>0&&[...visible].every(key=>lgSelected.has(key));
   el("lgBulkCount").textContent=lgSelected.size
     ?`已选 ${lgSelected.size} 个商品，共 ${recordCount} 条历史记录`
@@ -4055,6 +4336,7 @@ function paintLgBulkBar(visibleGroups){
 
 /* ---------- 新增 / 编辑表单 ---------- */
 let editingId=null;
+let formOriginal=null;
 let formMode="rec";        // rec=记一笔；plan=调整计划（复用同一张表单，只是不填时间）
 let planEditingId=null;
 let reviewPlanId=null;
@@ -4064,7 +4346,7 @@ function hint(msg,warn){
   const n=el("rmHint"); n.textContent=msg||""; n.className="mhint"+(warn?" warn":"");
   clearTimeout(rmTipTimer); if(msg) rmTipTimer=setTimeout(()=>{ n.textContent=""; },4000);
 }
-function nowLocal(){ const d=new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+function nowLocal(){ return new Date(Date.now()+8*3600000).toISOString().slice(0,16); }
 function fillPlans(selected){
   const p=el("rmPlatform").value;
   el("rmPlan").innerHTML=(reviewForm?'<option value="">请选择（可选）</option>':"")+(PLANS[p]||["其他"]).map(x=>`<option${x===selected?" selected":""}>${x}</option>`).join("");
@@ -4080,6 +4362,7 @@ function fillShopList(){
 function autoFillFromLink(linkId){
   const id=String(linkId||"").trim();
   if(!id) return {};
+  if(products()?.byCode.get(norm(id))?.size>1) return {};
   const rec=recsOf(id)[0];
   const pr=ROWS.find(x=>norm(x["店铺款式编码"])===norm(id));
   const sp=splitShop((rec&&rec.shop)||(pr&&pr["店铺名称"])||"");
@@ -4105,9 +4388,9 @@ let rmQuickUI={};
 let rmReturnFocus=null;
 let rmAutoIdentity={title:"",shop:""};
 let rmIdentityTimer=null,rmMatchedLinkId="";
-function rmPersistQuickOptions(next){
+async function rmPersistQuickOptions(next){
   const clean=rmReadQuickOptions(next);
-  try{ ST.set(PREF_KEY,JSON.stringify(Object.assign({},prefs,{recordQuickOptions:clean}))); }
+  try{ ST.set(PREF_KEY,JSON.stringify(Object.assign({},prefs,{recordQuickOptions:clean}))); await window.ST?.flush(); }
   catch(e){ return false; }
   prefs.recordQuickOptions=clean;
   rmQuickOptions=clean;
@@ -4130,7 +4413,7 @@ function rmRenderQuick(key){
   const chips=rmQuickOptions[key].map((text,i)=>`<span class="rm-quick-chip${selected(text)?" is-used":""}"><button type="button" data-rmq-action="apply" data-rmq-index="${i}" title="${H(text)}">${H(text)}</button>${ui.managing?`<button type="button" data-rmq-action="edit" data-rmq-index="${i}" aria-label="编辑快捷项：${H(text)}">编辑</button><button type="button" data-rmq-action="remove" data-rmq-index="${i}" aria-label="删除快捷项：${H(text)}">删除</button>`:""}</span>`).join("");
   root.innerHTML=`<div class="rm-quick-bar"><span class="rm-quick-help">${key==="item"?"点击快捷项填入":"点击快捷项追加，保留已输入内容"}</span><button type="button" class="rm-quick-link" data-rmq-action="add">＋ 添加</button><button type="button" class="rm-quick-link" data-rmq-action="manage" aria-pressed="${ui.managing}">${ui.managing?"完成管理":"管理"}</button></div>`
     +`<div class="rm-quick-list">${chips||'<span class="rm-quick-empty">暂无快捷项，可添加常用内容</span>'}</div>`
-    +(ui.editor?`<div class="rm-quick-editor"><label for="rmQuickDraft-${key}">${ui.editIndex<0?"添加":"编辑"}${H(cfg.label)}快捷项</label><textarea id="rmQuickDraft-${key}" data-rmq-draft="${key}" rows="2" maxlength="500" placeholder="输入常用内容">${H(ui.draft)}</textarea><div class="rm-quick-editor-actions"><span class="rm-quick-note">仅保存为快捷项，不会提交调整记录</span><button type="button" class="btn" data-rmq-action="cancel">取消</button><button type="button" class="btn primary" data-rmq-action="save">保存快捷项</button></div></div>`:"")
+    +(ui.editor?`<div class="rm-quick-editor"><label for="rmQuickDraft-${key}">${ui.editIndex<0?"添加":"编辑"}${H(cfg.label)}快捷项</label>${key==="item"?`<input type="text" id="rmQuickDraft-item" data-rmq-draft="item" maxlength="500" value="${H(ui.draft)}" placeholder="输入单行调整项">`:`<textarea id="rmQuickDraft-${key}" data-rmq-draft="${key}" rows="2" maxlength="500" placeholder="输入常用内容">${H(ui.draft)}</textarea>`}<div class="rm-quick-editor-actions"><span class="rm-quick-note">仅保存为快捷项，不会提交调整记录</span><button type="button" class="btn" data-rmq-action="cancel">取消</button><button type="button" class="btn primary" data-rmq-action="save">保存快捷项</button></div></div>`:"")
     +(ui.error?`<div class="rm-quick-error" role="status">${H(ui.error)}</div>`:"");
 }
 function rmUpdateIdentitySummary(){
@@ -4145,6 +4428,7 @@ function rmFocusIdentity(id){
 }
 function openForm(pre,mode){
   pre=pre||{};
+  formOriginal=pre.id?{...pre}:null;
   formMode=mode==="plan"?"plan":"rec";
   reviewPlanId=null;
   rmReturnFocus=document.activeElement;
@@ -4185,6 +4469,7 @@ function openForm(pre,mode){
   el("rmAfter").value=pre.after||"";
   el("rmReason").value=pre.reason||"";
   el("rmNext").value=pre.next||"";
+  el("rmGoal").value=pre.goal||"净利润";
   el("rmConcl").value=pre.concl||"待观察";
   el("rmStat").value=pre.gstat||"进行中";
   el("rmIdentity").open=!linkId;
@@ -4222,7 +4507,8 @@ function rmMatchIdentity(){
     el("rmPlatform").value=a.platform; fillPlans(); fillShopList();
   }
   rmUpdateIdentitySummary();
-  if(rs.length) hint(`已匹配 ${rs.length} 条历史记录，最近一条：${String(rs[0].time||"").slice(0,10)}`);
+  if(products()?.byCode.get(norm(id))?.size>1) hint("多家店铺存在同一编号，请指定店铺",true);
+  else if(rs.length) hint(`已匹配 ${rs.length} 条历史记录，最近一条：${String(rs[0].time||"").slice(0,10)}`);
   else if(a.title||a.shop) hint(`已从利润表带入${[a.platform,a.shop].filter(Boolean).join("-")||"标题与店铺"}`);
   else hint("利润表和历史记录里都没有这个链接 ID，请确认是否正确",true);
 }
@@ -4234,16 +4520,29 @@ el("rmLinkId").addEventListener("input",()=>{
 for(const id of ["rmLinkId","rmShop","rmTitleIn"]) el(id).addEventListener("input",rmUpdateIdentitySummary);
 for(const key of Object.keys(RM_QUICK_FIELDS)) el(RM_QUICK_FIELDS[key].id).addEventListener("input",()=>rmRenderQuick(key));
 
+el("recModal").addEventListener("paste",e=>{
+  if(e.target.dataset.rmqDraft!=="item") return;
+  const text=e.clipboardData?.getData("text");
+  if(!text||!/[\r\n]/.test(text)) return;
+  e.preventDefault();
+  const input=e.target, value=text.replace(/\s*[\r\n]+\s*/g," ");
+  input.setRangeText(value,input.selectionStart,input.selectionEnd,"end");
+  input.dispatchEvent(new Event("input",{bubbles:true}));
+});
 el("recModal").addEventListener("input",e=>{
   if(e.target.matches("[data-rmq-draft]")) rmQuickState(e.target.dataset.rmqDraft).draft=e.target.value;
 });
-el("recModal").addEventListener("click",e=>{
+el("recModal").addEventListener("click",async e=>{
   const button=e.target.closest("[data-rmq-action]"); if(!button) return;
   const root=button.closest("[data-rm-quick]"), key=root&&root.dataset.rmQuick, cfg=RM_QUICK_FIELDS[key]; if(!cfg) return;
   const ui=rmQuickState(key), action=button.dataset.rmqAction, index=Number(button.dataset.rmqIndex), target=el(cfg.id);
   ui.error="";
   if(action==="apply"){
     const text=rmQuickOptions[key][index]; if(text==null) return;
+    if(key==="item"&&/[\r\n]/.test(text)){
+      ui.editor=true; ui.editIndex=index; ui.draft=text.replace(/\s*[\r\n]+\s*/g," ");
+      ui.error="这条旧快捷项含有换行，请核对单行内容后保存。"; rmRenderQuick(key); el("rmQuickDraft-item").focus(); return;
+    }
     if(key==="item") target.value=text;
     else if(!("\n"+target.value.trim().replace(/\r\n/g,"\n")+"\n").includes("\n"+text.replace(/\r\n/g,"\n")+"\n")) target.value=target.value?target.value.replace(/\s+$/,"")+"\n"+text:text;
     target.dispatchEvent(new Event("input",{bubbles:true}));
@@ -4254,6 +4553,7 @@ el("recModal").addEventListener("click",e=>{
   if(action==="add"||action==="edit"){
     ui.editor=true; ui.editIndex=action==="edit"?index:-1;
     ui.draft=action==="edit"?rmQuickOptions[key][index]:target.value.trim();
+    if(key==="item") ui.draft=ui.draft.replace(/\s*[\r\n]+\s*/g," ");
   }
   if(action==="cancel"){ ui.editor=false; ui.draft=""; ui.editIndex=-1; }
   if(action==="save"){
@@ -4264,13 +4564,13 @@ el("recModal").addEventListener("click",e=>{
     else{
       const values=rmQuickOptions[key].slice();
       if(ui.editIndex>=0) values[ui.editIndex]=text; else values.push(text);
-      if(!rmPersistQuickOptions(Object.assign({},rmQuickOptions,{[key]:values}))) ui.error="未能保存到本机，请检查浏览器存储空间后重试。";
+      if(!await rmPersistQuickOptions(Object.assign({},rmQuickOptions,{[key]:values}))) ui.error="未能保存到本机，请检查浏览器存储空间后重试。";
       else{ ui.editor=false; ui.draft=""; ui.editIndex=-1; }
     }
   }
   if(action==="remove"){
     const values=rmQuickOptions[key].filter((_,i)=>i!==index);
-    if(!rmPersistQuickOptions(Object.assign({},rmQuickOptions,{[key]:values}))) ui.error="未能保存删除结果，请稍后重试。";
+    if(!await rmPersistQuickOptions(Object.assign({},rmQuickOptions,{[key]:values}))) ui.error="未能保存删除结果，请稍后重试。";
     else{ ui.editor=false; ui.draft=""; ui.editIndex=-1; }
   }
   rmRenderQuick(key);
@@ -4305,8 +4605,7 @@ function readFormData(){
     plan:el("rmPlan").value, item:el("rmItem").value.trim(),
     before:el("rmBefore").value.trim(), after:el("rmAfter").value.trim(),
     reason:el("rmReason").value.trim(), next:el("rmNext").value.trim(),
-    goal:el("rmGoal")?el("rmGoal").value.trim():"",
-    concl:el("rmConcl").value, gstat:el("rmStat").value
+    goal:el("rmGoal").value, concl:el("rmConcl").value, gstat:el("rmStat").value
   };
 }
 function saveShopFromRec(data){
@@ -4322,21 +4621,22 @@ function planPayload(data){
   return plan;
 }
 /* 唯一的入清单出口：新建计划、记一笔里「加入清单」都走这里，保证两条路存的东西完全一致 */
-function planAdd(data,extra){
+async function planAdd(data,extra){
   const item=Object.assign({
     id:"pl"+Date.now()+"_"+Math.random().toString(36).slice(2,7),
     createdAt:new Date().toISOString(),
     updatedAt:new Date().toISOString()
   },planPayload(data),extra||{});
-  planList.push(item);
+  await loadLedger(s=>{
+    if(item.reviewTask&&s.plans.some(p=>recordKey(p)===recordKey(item))) throw new Error("该链接已有待办");
+    s.plans.push(item);
+  });
   saveShopFromRec(data);
-  savePlans(); paintPlanCnt();
   try{ window.dispatchEvent(new CustomEvent("board:plan-added",{detail:{plan:item}})); }catch(_){}
-  try{ window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:"plan"}})); }catch(_){}
   return item;
 }
 
-el("rmSave").addEventListener("click",()=>{
+el("rmSave").addEventListener("click",formSubmit(async()=>{
   const data=readFormData();
   /* ---- 调整计划：只存待办，不占调整记录、不落时间 ---- */
   if(formMode==="plan"){
@@ -4345,13 +4645,12 @@ el("rmSave").addEventListener("click",()=>{
     const wasEdit=!!planEditingId;
     if(wasEdit){
       const plan=planPayload(data);
-      const i=planList.findIndex(p=>String(p.id)===String(planEditingId));
-      if(i>-1) planList[i]=Object.assign({},planList[i],plan,{updatedAt:new Date().toISOString()});
-      saveShopFromRec(data); savePlans(); paintPlanCnt();
-      window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:"plan"}}));
+      const expected=formOriginal;
+      await loadLedger(s=>editLedgerRow(s.plans,expected,plan));
+      saveShopFromRec(data);
     }else{
-      if(newPlanExtra&&planList.some(p=>norm(p.linkId)===norm(data.linkId))) return hint("该链接已有待办，可在调整计划中查看",true);
-      planAdd(data,newPlanExtra);
+      if(newPlanExtra&&planList.some(p=>recordKey(p)===recordKey(data))) return hint("该链接已有待办，可在调整计划中查看",true);
+      await planAdd(data,newPlanExtra);
     }
     closeForm(); renderPlanList();
     toast(wasEdit?"计划已更新":"计划已保存","ok");
@@ -4364,33 +4663,33 @@ el("rmSave").addEventListener("click",()=>{
   if(reviewPlanId){
     if(!data.item){ el("rmItem").focus(); return hint("请写下实际做过的调整",true); }
     const id=reviewPlanId, source=planList.find(p=>String(p.id)===String(id));
-    if(!source || norm(source.linkId)!==norm(data.linkId)) return hint("请核对来源待办的链接 ID",true);
-    closeForm(); planConfirm(id,data); return;
+    if(!source || recordKey(source)!==recordKey(data)) return hint("请核对来源待办的链接 ID",true);
+    await planConfirm(id,data,formOriginal); closeForm(); return;
   }
   if(editingId){
-    const i=recList.findIndex(r=>String(r.id)===String(editingId));
-    if(i>-1) recList[i]=Object.assign({},recList[i],data,{updatedAt:new Date().toISOString()});
+    const expected=formOriginal;
+    await loadLedger(s=>editLedgerRow(s.records,expected,data));
   }else{
-    recList.push(Object.assign({id:Date.now()+"_"+Math.random().toString(36).slice(2,7),createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()},data));
+    const at=new Date().toISOString();
+    await loadLedger(s=>s.records.push({...data,id:newLedgerId(),createdAt:at,updatedAt:at}));
   }
   saveShopFromRec(data);
-  saveRecs(); _ridx=null; closeForm(); toast(wasEdit?"已更新":"已保存","ok");
-  refreshAll();
-});
-el("rmToList").addEventListener("click",()=>{
+  closeForm(); toast(wasEdit?"已更新":"已保存","ok");
+}));
+el("rmToList").addEventListener("click",formSubmit(async()=>{
   if(formMode!=="rec"||editingId||reviewPlanId) return;
   const data=readFormData();
   if(!data.platform){ rmFocusIdentity("rmPlatform"); return hint("请选择平台",true); }
   if(!data.linkId){ rmFocusIdentity("rmLinkId"); return hint("请填写链接 ID——它是记录的唯一主体",true); }
   /* 同商品同调整项可能是有意的第二次调整，所以只提示不拦截 */
-  const key=norm(data.linkId);
-  const same=planList.filter(p=>norm(p.linkId)===key&&String(p.item||"")===String(data.item||"")).length;
-  planAdd(data,{src:"rec"});
+  const key=recordKey(data);
+  const same=planList.filter(p=>recordKey(p)===key&&String(p.item||"")===String(data.item||"")).length;
+  await planAdd(data,{src:"rec"});
   closeForm(); renderPlanList();
   toast(same
     ?`已加入清单：该商品现在有 ${same+1} 个「${data.item||"未填调整项"}」计划，执行前先核对别重复`
     :"已加入清单（不记时间）：改完在「🗓 调整计划」里点「✅ 已调整」入账");
-});
+}));
 el("rmCancel").addEventListener("click",closeForm);
 el("rmClose").addEventListener("click",closeForm);
 el("recModal").addEventListener("click",e=>{ if(e.target.id==="recModal") closeForm(); });
@@ -4453,37 +4752,42 @@ function openPlans(){
   el("planList").scrollTop=0;
 }
 function closePlans(){ el("planModal").classList.remove("show"); }
-function planConfirm(id,actual){
-  const p=planList.filter(x=>String(x.id)===String(id))[0];
+async function planConfirm(id,actual,expected){
+  const p=expected||planList.find(x=>String(x.id)===String(id));
   if(!p) return;
   if(needsActualAdjustment(p) && !actual){
     closePlans();
     openForm(Object.assign({},p,{id:null,reviewTask:true,plan:"",item:"",before:"",after:"",time:nowLocal()}),"rec");
-    reviewPlanId=p.id; el("rmHead").textContent="记下实际做过的调整"; el("rmToList").style.display="none";
+    formOriginal={...p}; reviewPlanId=p.id; el("rmHead").textContent="记下实际做过的调整"; el("rmToList").style.display="none";
     return;
   }
   const data=Object.assign({},p,actual);
   delete data.id; delete data.createdAt; delete data.updatedAt; delete data.src; delete data.reviewTask; delete data.reviewBaseline;
   const rec=Object.assign({},data,{
-    id:Date.now()+"_"+Math.random().toString(36).slice(2,7),
+    id:"from-plan:"+String(p.id),
     time:actual?.time||nowLocal(),
     createdAt:new Date().toISOString(),
     updatedAt:new Date().toISOString(),
     planId:String(p.id)
   });
-  recList.push(rec);
+  const added=await loadLedger(s=>{
+    if(s.records.some(r=>String(r.planId||"")===String(id))){ s.plans=s.plans.filter(x=>String(x.id)!==String(id)); return false; }
+    if(s.records.some(r=>String(r.id)===rec.id)) throw new Error("记录编号已存在，请核对备份");
+    editLedgerRow(s.plans,p,null);
+    s.records.push(rec); return true;
+  }).catch(async error=>{
+    const current=await ledgerTransaction().catch(()=>null);
+    if(current?.state.plans.some(x=>String(x.id)===String(id))) throw new Error("入账失败，计划已保留。"+error.message);
+    throw error;
+  });
+  if(!added){ toast("这项计划已经入账"); return; }
   saveShopFromRec(rec);
-  planList=planList.filter(x=>String(x.id)!==String(p.id));
-  saveRecs(); savePlans(); _ridx=null;
-  renderPlanList(); refreshAll();
   toast("已按确认时间 "+rec.time.replace("T"," ")+" 记入调整记录");
 }
-function planRemove(id){
+async function planRemove(id){
   const p=planList.filter(x=>String(x.id)===String(id))[0];
   if(!p) return;
-  planList=planList.filter(x=>String(x.id)!==String(p.id));
-  savePlans(); renderPlanList();
-  window.dispatchEvent(new CustomEvent("board:data-changed",{detail:{reason:"plan"}}));
+  await loadLedger(s=>editLedgerRow(s.plans,p,null));
   toast("计划已删除","warn");
 }
 
@@ -4586,7 +4890,7 @@ el("planNew").addEventListener("click",()=>openForm({},"plan"));
 el("planClose").addEventListener("click",closePlans);
 el("planDone").addEventListener("click",closePlans);
 el("planModal").addEventListener("click",e=>{ if(e.target.id==="planModal") closePlans(); });
-el("planList").addEventListener("click",e=>{
+el("planList").addEventListener("click",ledgerHandler(async e=>{
   const btn=e.target.closest("[data-plan-act]");
   if(!btn) return;
   const id=btn.dataset.planId, act=btn.dataset.planAct;
@@ -4596,7 +4900,7 @@ el("planList").addEventListener("click",e=>{
     return;
   }
   if(act==="confirm"&&planList.some(p=>String(p.id)===id&&needsActualAdjustment(p))){
-    planConfirm(id);
+    await planConfirm(id);
     return;
   }
   /* 确认/删除都改成两步：第一次点变成「再点一次」，3 秒内再点才执行，防误触 */
@@ -4607,9 +4911,9 @@ el("planList").addEventListener("click",e=>{
     setTimeout(()=>{ if(btn.isConnected){ btn.dataset.arm=""; btn.textContent=btn.dataset.label; } },3000);
     return;
   }
-  if(act==="confirm") planConfirm(id);
-  else if(act==="del") planRemove(id);
-});
+  if(act==="confirm") await planConfirm(id);
+  else if(act==="del") await planRemove(id);
+}));
 paintPlanCnt();
 
 /* ---------- 顶栏 / 面板 / 台账事件 ---------- */
@@ -4617,7 +4921,7 @@ el("btnNewRec").addEventListener("click",()=>openForm({}));
 el("lgRange").addEventListener("click",e=>{
   const t=e.target.closest(".vtab"); if(!t) return;
   lgRange=t.dataset.r;
-  el("lgRange").querySelectorAll(".vtab").forEach(x=>x.classList.toggle("on",x===t));
+  el("lgRange").querySelectorAll(".vtab").forEach(x=>selectGroupButton(x,x===t));
   paintLgFilters(); renderLedger();
 });
 el("lgShopBtn").addEventListener("click",()=>{
@@ -4653,18 +4957,18 @@ function paintLgFilters(){
 }
 el("lgReset").addEventListener("click",()=>{
   lgRange="30"; lgShops=new Set(); lgVerdict=""; lgStatus=""; lgKw="";
-  el("lgRange").querySelectorAll(".vtab").forEach(x=>x.classList.toggle("on",x.dataset.r==="30"));
+  el("lgRange").querySelectorAll(".vtab").forEach(x=>selectGroupButton(x,x.dataset.r==="30"));
   el("lgVerdict").value=""; el("lgStatus").value=""; el("lgSearch").value="";
   paintLgShopBtn(); paintLgFilters(); renderLedger();
 });
 el("lgList").addEventListener("change",e=>{
   const input=e.target.closest("input[data-lg-select]"); if(!input) return;
-  const key=norm(input.dataset.lgSelect); if(!key) return;
+  const key=input.dataset.lgSelect; if(!key) return;
   if(input.checked) lgSelected.add(key); else lgSelected.delete(key);
   renderLedger();
 });
 el("lgSelectVisible").addEventListener("click",()=>{
-  const visible=new Set(ledgerGroups().gs.map(g=>norm(g.linkId)).filter(Boolean));
+  const visible=new Set(ledgerGroups().gs.map(g=>g.key).filter(Boolean));
   if(!visible.size) return;
   const clear=[...visible].every(key=>lgSelected.has(key));
   visible.forEach(key=>clear?lgSelected.delete(key):lgSelected.add(key));
@@ -4674,26 +4978,22 @@ el("lgClearSelected").addEventListener("click",()=>{
   lgSelected.clear();
   renderLedger();
 });
-el("lgDeleteSelected").addEventListener("click",()=>{
-  const selected=[...lgSelected].filter(key=>recList.some(r=>norm(r&&r.linkId)===key));
-  const targets=recList.filter(r=>lgSelected.has(norm(r&&r.linkId)));
+el("lgDeleteSelected").addEventListener("click",ledgerHandler(async()=>{
+  const selected=[...lgSelected].filter(key=>recList.some(r=>recordKey(r)===key));
+  const targets=recList.filter(r=>lgSelected.has(recordKey(r)));
   if(!selected.length||!targets.length) return toast("没有可删除的商品记录","warn");
   const details=selected.map(key=>{
-    const records=targets.filter(r=>norm(r&&r.linkId)===key);
+    const records=targets.filter(r=>recordKey(r)===key);
     const latest=records.slice().sort((a,b)=>String(b.time||"").localeCompare(String(a.time||"")))[0];
     return `${latest.title||latest.product||"未命名商品"}（ID ${latest.linkId}，${records.length} 条）`;
   });
   const shown=details.slice(0,3).join("、")+(details.length>3?` 等 ${details.length} 个商品`:"");
-  const backup=recList.slice();
-  recList=recList.filter(r=>!lgSelected.has(norm(r&&r.linkId)));
+  await loadLedger(s=>targets.forEach(r=>editLedgerRow(s.records,r,null)));
   lgSelected.clear();
-  _ridx=null;
-  saveRecs();
-  refreshAll();
-  toast(`已删除 ${selected.length} 个商品的 ${targets.length} 条调整记录（${shown}）`, {kind:"warn", action:{label:"撤销", fn:()=>{
-    recList=backup; _ridx=null; saveRecs(); refreshAll(); toast("已恢复本次删除的记录",{kind:"ok"});
-  }}});
-});
+  toast(`已删除 ${selected.length} 个商品的 ${targets.length} 条调整记录（${shown}）`, {kind:"warn", action:{label:"撤销", fn:ledgerHandler(async()=>{
+    await loadLedger(s=>importLedger(s,targets,[])); toast("已恢复本次删除的记录",{kind:"ok"});
+  })}});
+}));
 el("lgVerdict").addEventListener("change",e=>{ lgVerdict=e.target.value; paintLgFilters(); renderLedger(); });
 el("lgStatus").addEventListener("change",e=>{ lgStatus=e.target.value; paintLgFilters(); renderLedger(); });
 let lgTimer=null;
@@ -4707,28 +5007,30 @@ document.addEventListener("keydown",e=>{
 });
 
 /* ---------- 备份 ---------- */
-el("lgExport").addEventListener("click",()=>{
-  const data={app:"投放利润看板",version:3,exportedAt:new Date().toISOString(),shops:shops,records:recList,plans:planList,linkImgs:linkImgs,recordQuickOptions:rmQuickOptions};
+el("lgExport").addEventListener("click",ledgerHandler(async()=>{
+  const {state}=await ledgerTransaction();
+  const data={app:"投放利润看板",version:3,exportedAt:new Date().toISOString(),shops:shops,...state,linkImgs:linkImgs,recordQuickOptions:rmQuickOptions};
   const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
   const a=document.createElement("a");
   a.href=URL.createObjectURL(blob);
   a.download="投放调整记录-"+today().replace(/-/g,"")+".json";
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-  toast(`已导出 ${recList.length} 条记录`+(planList.length?`、${planList.length} 个调整计划`:""));
-});
+  toast(`已导出 ${data.records.length} 条记录`+(data.plans.length?`、${data.plans.length} 个调整计划`:""));
+}));
 el("lgImport").addEventListener("click",()=>el("lgFile").click());
 el("lgFile").addEventListener("change",e=>{
   const f=e.target.files[0]; e.target.value="";
   if(!f) return;
   const rd=new FileReader();
-  rd.onload=()=>{
+  rd.onload=ledgerHandler(async()=>{
     let arr=null;
     let j=null;
     try{ j=JSON.parse(rd.result); }catch(err){}
     arr=Array.isArray(j)?j:(j&&Array.isArray(j.records)?j.records:null);
     if(!arr) return toast("文件格式不对，需要本工具导出的 JSON");
-    const quickSaved=rmMergeQuickOptions(j&&j.recordQuickOptions);
+    const {add,addPlan}=await loadLedger(s=>importLedger(s,arr,Array.isArray(j.plans)?j.plans:[]));
+    const quickSaved=await rmMergeQuickOptions(j&&j.recordQuickOptions);
     if(j&&j.linkImgs&&typeof j.linkImgs==="object"){
       let n=0;
       for(const k of Object.keys(j.linkImgs)){
@@ -4746,30 +5048,8 @@ el("lgFile").addEventListener("change",e=>{
       }
       saveShops();
     }
-    const has=new Set(recList.map(r=>String(r.id)));
-    let add=0;
-    for(const r of arr){
-      if(!r||!r.linkId) continue;
-      const id=String(r.id||Date.now()+"_"+Math.random().toString(36).slice(2,7));
-      if(has.has(id)) continue;
-      has.add(id); recList.push(Object.assign({},r,{id})); add++;
-    }
-    /* 调整计划：按 id 去重合并，不动已有的 */
-    let addPlan=0;
-    if(j&&Array.isArray(j.plans)){
-      const hp=new Set(planList.map(p=>String(p.id)));
-      for(const p of j.plans){
-        if(!p||!p.id||!p.linkId) continue;
-        const id=String(p.id);
-        if(hp.has(id)) continue;
-        hp.add(id); planList.push(Object.assign({},p,{id})); addPlan++;
-      }
-    }
-    saveRecs(); _ridx=null;
-    if(addPlan){ savePlans(); renderPlanList(); }
-    refreshAll();
     toast((add?`已导入 ${add} 条记录`+(Object.keys(linkImgs).length?`（含 ${Object.keys(linkImgs).length} 个商品图）`:""):"没有新增记录（全部已存在）")+(addPlan?` · 计划 +${addPlan}`:"")+(j&&j.recordQuickOptions?(quickSaved?" · 快捷项已合并":" · 快捷项保存失败，请重试"):""));
-  };
+  });
   rd.readAsText(f,"utf-8");
 });
 
@@ -4803,9 +5083,9 @@ switchView=function(v){
 };
 
 const __loadCSVText=loadCSVText;
-loadCSVText=function(t,n){
+loadCSVText=function(t,n,basis){
   _pidx=null;
-  __loadCSVText(t,n);
+  __loadCSVText(t,n,basis);
   if(viewMode==="ledger") renderLedger();
 };
 
@@ -4821,7 +5101,7 @@ function refreshAll(){
 function vChartMarks(){
   const one=r=>({date:String(r.time||"").slice(0,10),label:r.item||r.plan||"调整",id:r.id,linkId:r.linkId});
   const id=(typeof vAdjId==="function")?vAdjId():"";
-  if(id) return recsOf(id).map(one);
+  if(id) return drawerRecords(id).map(one);
   const f=(typeof vTop==="function")?vTop():null;
   if(f&&f.shop){
     const name=splitShop(f.shop||"").shop||String(f.shop||"");
@@ -4837,7 +5117,7 @@ window.__chart={
   marks:()=>vChartMarks()
 };
 window.__rec={
-  list:id=>recsOf(id),
+  list:id=>drawerRecords(id),
   card:cardHtml,
   label:shopLabel,
   title:r=>r?(r.title||r.product||"（未填标题）"):"—"
@@ -4883,12 +5163,14 @@ window.__board={
       if(wanted.has(norm(id))) values.add(id);
     }
     colFilters={"店铺款式编码":{type:"values",vals:values},"日期":{type:"daterange",a:scope.fromDate,b:scope.toDate}};
+    if(scope.productKeys) colFilters["巡检商品"]={type:"values",products:true,vals:new Set(scope.productKeys)};
     if(scope.shops.length) colFilters["店铺名称"]={type:"values",vals:new Set(scope.shops)};
     searchText=""; el("searchInput").value=""; page=1;
     switchView("detail"); render(); el("tableWrap").scrollTop=0;
   },
+  openRecord:pre=>openForm(pre||{},"rec"),
   openNewPlan:pre=>openForm(pre||{},"plan"),
-  addPlanDirect:(data,extra)=>{ const it=planAdd(data,extra); renderPlanList(); return it; },
+  addPlanDirect:planAdd,
   openPlans:()=>openPlans(),
   switchView:v=>switchView(v),
   openMultiPick:cfg=>mpOpen(cfg),
@@ -4900,7 +5182,13 @@ window.__board={
 /* ---------- 初始化 ---------- */
 paintWinChips();
 el("ledgerCnt").textContent=recList.length;
-try{ window.dispatchEvent(new CustomEvent("board:ready")); }catch(_){}
+if(ledgerChannel) ledgerChannel.onmessage=()=>loadLedger().catch(ledgerError);
+if(chromeLedger) chrome.storage.onChanged.addListener((changes,area)=>{
+  if(area==="local"&&(changes[REC_KEY]||changes[PLAN_KEY])) loadLedger().catch(ledgerError);
+});
+window.addEventListener("st:error",()=>toast("本机存储写入失败，修改仍在等待保存",{kind:"err",action:{label:"重试",fn:()=>window.ST.flush().catch(ledgerError)}}));
+window.__board.ready=loadLedger().then(seedOnce);
+window.__board.ready.then(()=>window.dispatchEvent(new CustomEvent("board:ready"))).catch(ledgerError);
 })();
 
 updateSortInfo();

@@ -262,6 +262,7 @@
 
   el("sSync").addEventListener("click", function () {
     withBusy("正在同步", async function () {
+      await window.ST.flush();
       var c = formCfg();
       var saved = await send("sync:save", { cfg: c });
       if (!saved.ok) { setMsg(saved.msg || "保存失败", "err"); return; }

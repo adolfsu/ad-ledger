@@ -54,6 +54,8 @@
 | `GET /api/proposals` | 查看待确认的规则优化与调整计划提议 | 加 `?all=1` 可含已处理项 |
 | `POST /api/proposals` | **推回规则/习惯修改建议单或调整计划提议** | 见下方 JSON 格式（绝不自动覆盖用户设置，由用户在看板勾选应用） |
 
+v3.12.2 起，每次同步都会生成 `batchId`。读取快照后，可向 `/api/rows` 或 `get_link_rows` 传入同一 `batchId`。仅推送摘要的批次会返回“暂无原始明细”，切换批次后请求旧明细会提示重新读取快照。待审核建议全部保留，已处理历史保留最近 30 张。
+
 ---
 
 ## 三、推回数据结构规范
@@ -131,9 +133,9 @@
 ```json
 {
   "mcpServers": {
-    "adledger-board": {
+    "ledger_board": {
       "command": "node",
-      "args": ["e:/AI/WorkBuddy/作图参考/投放利润看板/bridge/mcp.js"]
+      "args": ["E:/AI/Project/利润查看及付费记录/bridge/mcp.js"]
     }
   }
 }

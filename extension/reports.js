@@ -43,13 +43,24 @@
       const key = JSON.stringify([[...shops].sort(), days]);
       if (scopes.has(key)) return scopes.get(key);
       const {scope,digests} = core.buildLinkDigests(rows, [], [], {shops,days,preset:{includeNoAd:true}});
-      const byId = new Map(digests.map(d => [linkKey(d.linkId), figures(d,scope)]));
+      const byId = new Map(), products=new Map();
+      for(const d of digests){
+        const data=figures(d,scope);
+        byId.set(linkKey(d.linkId),data);
+        byId.set(d.productKey,data);
+        products.set(d.productKey,d);
+      }
       const ids = new Map(), wanted = new Set(shops);
       for (const row of rows) {
         const id = row["店铺款式编码"];
         if (id && (!wanted.size || wanted.has(row["店铺名称"] || ""))) ids.set(linkKey(id), String(id).trim());
       }
-      const data = {scope,byId,ids,shops,tableName};
+      for(const d of digests){
+        if(d.linkId!==d.code) ids.delete(linkKey(d.code));
+        ids.set(d.productKey,d.code);
+        ids.set(linkKey(d.linkId),d.code);
+      }
+      const data = {scope,byId,ids,shops,tableName,products};
       if (scopes.size >= 6) scopes.delete(scopes.keys().next().value);
       scopes.set(key,data); return data;
     }
@@ -62,15 +73,19 @@
     }
     return {period, original};
   }
-  function freeze(raw, snapshot) {
+  function identity(raw) {
     const source = raw.agent === "手动导入的 AI 回复" ? "web_ai" : raw.source || "external_agent";
     const agent = source === "external_agent" ? agentName(raw.agent) : String(raw.agent === "手动导入的 AI 回复" ? "旧版未署名" : raw.agent || "未署名").trim();
     const scopeKey = String(raw.scopeKey || "");
     const at = Number(raw.at) || 0;
     const provider = String(raw.provider || "").trim().toLowerCase();
-    const sourceKey = JSON.stringify([source, provider, agent.toLowerCase()]);
+    const sourceKey = JSON.stringify([source, provider, raw.modelId||agent.toLowerCase()]);
     const stamp = JSON.stringify([scopeKey, sourceKey, at]);
     const key = raw.id ? JSON.stringify([scopeKey, sourceKey, String(raw.id)]) : stamp;
+    return {key,stamp,id:String(raw.id || ""),source,sourceKey,provider,agent,at,scopeKey};
+  }
+  function freeze(raw, snapshot) {
+    const {key,stamp,id,source,sourceKey,provider,agent,at,scopeKey} = identity(raw);
     const context = scopeKey && scopeKey === snapshot?.scopeKey && (!raw.analysisVersion || !snapshot.analysisVersion || raw.analysisVersion === snapshot.analysisVersion) ? snapshot : null;
     const digests = new Map((context?.digests || []).map(d => [d.linkId.toLowerCase(), d]));
     const unique = new Map();
@@ -84,25 +99,28 @@
       if (d?.shops && d.dailySeries && d.pendingPlans && context.activePreset?.thresholds) {
         review = core.reviewLink(d, context.scope, context.activePreset, item, context.aiProfile?.habits || [], null);
       }
-      unique.set(id, { ...item, title: d?.title || "", shop: d?.shop || "", human: !!value._userFixed, figures:figures(d,context?.scope),
+      unique.set(id, { ...item, productKey:d?.productKey,code:d?.code||item.linkId, title: d?.title || "", shop: d?.shop || "", human: !!value._userFixed, figures:figures(d,context?.scope),
+        explanation:value.explanation, suggestion:value.suggestion, followup:value.followup, citations:value.citations,
+        stage:d?.ops?.stage==='新品'?'可能为新品':'', coverage:d?.ops?.periods?.[7]?.valid,
         reason: review?.selectedFacts.join("") || review?.reason || "", selectedEvidence: !!review?.selectedFacts.length, action: review?.action || core.REVIEW_FOCUS[item.focus] || "",
         reference: review?.reference || "", habit: review?.habit?.text || "", ruleCategory: review?.category || "" });
     }
-    return { key, stamp, id: String(raw.id || ""), source, sourceKey, provider, agent, at, scopeKey, presetId: raw.presetId || context?.activePreset?.id || "", analysisVersion: raw.analysisVersion || "",
+    return { key, stamp, id, source, sourceKey, provider, agent, at, scopeKey, presetId: raw.presetId || context?.activePreset?.id || "", analysisVersion: raw.analysisVersion || "",
       tableName: context?.meta?.name || legacyTable(scopeKey), presetName: context?.activePreset?.name || raw.presetId || "",
       fromDate: context?.scope?.fromDate || "", toDate: context?.scope?.toDate || "", shops: context?.scope?.shops || reportShops(raw),
-      total: context ? digests.size : null, count: unique.size, figureCount:[...unique.values()].filter(it => it.figures).length, items: [...unique.values()] };
+      total: context ? digests.size : null, count: unique.size, missingIds:context ? [...digests].filter(([id])=>!unique.has(id)).map(([,d])=>d.linkId) : [],
+      figureCount:[...unique.values()].filter(it => it.figures).length, items: [...unique.values()] };
   }
-  function groupKey(report) { return report.scopeKey || "unscoped:" + report.key; }
+  function groupKey(report) { return report.runId || report.scopeKey || "unscoped:" + report.key; }
   function newest(a, b) { return b.at - a.at || b.key.localeCompare(a.key); }
   function compareProducts(reports) {
     const products = new Map();
     for (const report of [...reports].filter(r => !r.archived).sort(newest)) {
       for (const item of report.items) {
-        const id = item.linkId.toLowerCase();
+        const id = item.productKey || JSON.stringify([item.shop||report.scopeKey,item.linkId.toLowerCase()]);
         let product = products.get(id);
         if (!product) {
-          product = { linkId: item.linkId, title: item.title, shop: item.shop, votes: new Map(), counts: {}, history: [] };
+          product = { key:id, linkId: item.code||item.linkId, productKey:item.productKey, title: item.title, shop: item.shop, votes: new Map(), counts: {}, history: [] };
           products.set(id, product);
         }
         product.title ||= item.title;
@@ -115,7 +133,7 @@
     }
     return [...products.values()].sort((a, b) => (b.counts.stop || 0) - (a.counts.stop || 0) || Object.keys(b.counts).length - Object.keys(a.counts).length || a.linkId.localeCompare(b.linkId));
   }
-  const api = { kinds, agentName, freeze, groupKey, newest, compareProducts, linkKey, figures, tableLookup, tableFingerprint, reportShops };
+  const api = { kinds, agentName, identity, freeze, groupKey, newest, compareProducts, linkKey, figures, tableLookup, tableFingerprint, reportShops };
   if (typeof module !== "undefined") module.exports = api;
   else root.__reports = api;
 })(globalThis);

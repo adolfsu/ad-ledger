@@ -972,12 +972,38 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 #rmToList{color:var(--accent);border-color:var(--accent)}
 #rmToList:hover{background:var(--soft);color:var(--soft-tx)}
 </style>
+<style>
+.mobile-only{display:none}
+#mainTable.virtual #tbody tr:not(.vspace){height:var(--row-height)}
+#mainTable #tbody .vspace td{padding:0;border:0;line-height:0;pointer-events:none}
+#tableWrap{overflow-anchor:none}
+.vtab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:600px){
+  body{height:auto;min-height:100dvh;overflow-y:auto}
+  .mobile-only{display:inline-flex}
+  #tableWrap{flex:1 0 auto;height:48vh;min-height:200px;margin:0 8px 6px}
+  #tableWrap .reccell,#tableWrap .rec-th,#tableWrap .rec-foot{position:static}
+  #statsBar,#detailTools{margin:0 8px 6px;padding:6px;gap:6px}
+  #statsBar .stat,#statsBar .stat.stat-main{flex:1 1 calc(50% - 8px);padding:8px;min-width:0}
+  #statsBar:not(.expanded) .stat:nth-child(n+3){display:none}
+  #statsBar .stat-main .val{font-size:var(--fs-xl)}
+  #detailTools .searchbox{min-width:120px;flex:1}
+  #detailTools:not(.expanded) :is(.sortinfo,#btnCols,#btnView,#btnClearFilter){display:none}
+  #pager{flex-wrap:wrap;gap:6px;padding:6px 8px}
+  #pager #pgFirst,#pager #pgLast{display:none}
+  #dateSumTableWrap,#ledgerWrap,#aiWrap{min-height:45vh}
+  .drawer.open{overflow:auto}
+  .drawer .dtools{flex-wrap:wrap;gap:5px;padding:6px 10px}
+  .drawer .dbody{min-height:190px;flex:1 0 32vh}
+}
+@media(min-width:601px) and (max-height:560px){body{overflow-y:auto}#tableWrap{min-height:160px}}
+</style>
 
 </head>
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-10 · 诊断报告与商品对比可核对近期经营数据、直达链接明细">v3.12.1</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-22 · 连接测试有步骤失败时不再显示全部通过">v3.15.3</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
     <button type="button" class="vtab on" data-view="detail" role="tab" aria-selected="true">📋 明细</button>
@@ -1011,6 +1037,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
     <span class="icon">🔍</span>
     <input id="searchInput" type="text" placeholder="搜索：店铺 / 款式编码 / 商品名称 / 日期…">
   </div>
+  <button type="button" id="mobileTools" class="btn mobile-only" aria-expanded="false">筛选与显示</button>
   <div class="sortinfo">排序：
     <select id="sortColSel" title="选择排序列"></select>
     <select id="sortDirSel" title="选择升/降序"><option value="1">升序 ↑</option><option value="-1">降序 ↓</option></select>
@@ -1055,10 +1082,10 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <div class="sumwrap hidden" id="sumWrap">
   <div class="sumctrl hidden" id="dateCtrl">
     <span class="lbl">分组：</span>
-    <div class="viewtabs" id="dateGroupTabs">
-      <span class="vtab on" data-g="date">📅 按天</span>
-      <span class="vtab" data-g="shop">🏪 按店铺</span>
-      <span class="vtab" data-g="link">🔗 按链接</span>
+    <div class="viewtabs" id="dateGroupTabs" role="group" aria-label="汇总分组">
+      <button type="button" class="vtab on" data-g="date" aria-pressed="true">📅 按天</button>
+      <button type="button" class="vtab" data-g="shop" aria-pressed="false">🏪 按店铺</button>
+      <button type="button" class="vtab" data-g="link" aria-pressed="false">🔗 按链接</button>
     </div>
     <span class="lbl">筛选店铺：</span>
     <button class="btn" id="dateShopBtn">🏪 全部店铺</button>
@@ -1083,10 +1110,10 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
   <div class="sumctrl">
     <div class="fchip fchip-seg" id="lgRangeChip">
       <span class="fchip-k">时段</span>
-      <div class="viewtabs" id="lgRange">
-        <span class="vtab on" data-r="30">近30天</span>
-        <span class="vtab" data-r="7">近7天</span>
-        <span class="vtab" data-r="all">全部</span>
+      <div class="viewtabs" id="lgRange" role="group" aria-label="台账时段">
+        <button type="button" class="vtab on" data-r="30" aria-pressed="true">近30天</button>
+        <button type="button" class="vtab" data-r="7" aria-pressed="false">近7天</button>
+        <button type="button" class="vtab" data-r="all" aria-pressed="false">全部</button>
       </div>
     </div>
     <button type="button" class="fchip" id="lgShopBtn" title="勾选一个或多个店铺，只看这些店铺的记录"><span class="fchip-k">店铺</span><span class="fchip-v">全部店铺</span><span class="fchip-a">▾</span></button>
@@ -1249,6 +1276,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
       <div class="fld"><label for="rmAfter">改动后</label><input type="text" id="rmAfter" placeholder="如 2.2"></div>
       <div class="fld full"><label for="rmReason">为什么改</label><textarea id="rmReason" rows="2" placeholder="当时的判断依据"></textarea><div class="rm-quick" data-rm-quick="reason"></div></div>
       <div class="fld full"><label for="rmNext">后续计划 / 目标</label><textarea id="rmNext" rows="2" placeholder="打算怎么观察或继续调"></textarea><div class="rm-quick" data-rm-quick="next"></div></div>
+      <div class="fld"><label for="rmGoal">调整目标</label><select id="rmGoal"><option>净利润</option><option>控制亏损</option><option>放量增长</option><option>利润率</option><option>新品测试</option><option>异常排查</option></select></div>
       <div class="fld"><label for="rmConcl">结论</label><select id="rmConcl"><option>待观察</option><option>有效</option><option>无效</option><option>持平</option></select></div>
       <div class="fld"><label for="rmStat">目标状态</label><select id="rmStat"><option>进行中</option><option>已完成</option></select></div>
     </div>
@@ -1263,6 +1291,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 
 <div id="seedJson" hidden>{"app": "ads-change-log", "version": 3, "exportedAt": "", "shops": {}, "records": [], "linkImgs": {}}</div>
 <script src="store.js"></script>
+<script src="operations.js"></script>
 <script src="app.js"></script>
 <script src="sync.js"></script>
 <script src="import.js"></script>
@@ -1270,6 +1299,9 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <script src="reports.js"></script>
 <script src="report-library.js"></script>
 <script src="report-view.js"></script>
+<script src="model-api.js"></script>
+<script src="analysis-tasks.js"></script>
+<script src="workbench.js"></script>
 <script src="ai.js"></script>
 </body>
 </html>

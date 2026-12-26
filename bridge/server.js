@@ -27,8 +27,9 @@ const startedAt = Date.now();
 const { port: PORT, token: TOKEN, dataDir: DATA_DIR } = require("./settings.js");
 const MAX_BODY_BYTES = 64 * 1024 * 1024; // 64 MB，容得下十万行以上原始明细
 const { normalizeDiagnosisItems, normalizePlanSuggestions } = require("../extension/ai-core.js");
-const { analyzeLinks, snapshotVersion } = require("./analysis.js");
+const { BATCH_SIZE, analyzeLinks, snapshotVersion, digestForAgent } = require("./analysis.js");
 const history = require("./reports.js");
+const storage = require("./storage.js");
 const { agentName } = require("../extension/reports.js");
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -112,6 +113,38 @@ function readBody(req) {
   });
 }
 
+function analysisTotal(snap) {
+  // 与 analyzeLinks 一致，同一个 linkId 只计一次。
+  if (!Array.isArray(snap?.digests)) return 0;
+  return new Set(snap.digests.map(d => d?.linkId)).size;
+}
+
+function getAnalysisProgress(snap, total = analysisTotal(snap)) {
+  if (!snap?.analysisVersion) return [];
+  const stored = readJson(FILES.runs, []);
+  const runs = Array.isArray(stored) && stored.length ? stored : [readJson(FILES.analysis, null)];
+
+  // /api/health 免鉴权，只返回进度字段，不展开任务或诊断内容。
+  return runs.filter(run => run?.version === snap.analysisVersion && typeof run.id === "string")
+    .map(run => {
+      const covered = Array.isArray(run.items) ? run.items.length : 0;
+      const startedAt = Number.isFinite(run.startedAt) ? run.startedAt : null;
+      const finishedAt = Number.isFinite(run.finishedAt) ? run.finishedAt : null;
+      const updatedAt = Number.isFinite(run.updatedAt) ? run.updatedAt : finishedAt ?? startedAt;
+      return {
+        analysisId: run.id,
+        agent: agentName(run.agent),
+        status: finishedAt || (total > 0 && covered >= total) ? "complete" : "analyzing",
+        covered, total, batchSize: BATCH_SIZE,
+        startedAt, updatedAt, finishedAt
+      };
+    })
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === "analyzing" ? -1 : 1;
+      return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    });
+}
+
 function getHealthSummary() {
   const snap = readJson(FILES.snapshot, null);
   const diag = readJson(FILES.diagnosis, null);
@@ -120,7 +153,7 @@ function getHealthSummary() {
   return {
     ok: true,
     app: "adledger-bridge",
-    version: "1.2.1", reportHistory: true, reportFigures:true,
+    version: "1.2.2", reportHistory: true, reportFigures:true, versionedRows:true,
     startedAt,
     host: HOST,
     port: PORT,
@@ -128,6 +161,8 @@ function getHealthSummary() {
     dataDir: DATA_DIR,
     lastSyncAt: snap ? snap.syncedAt || null : null,
     scopeKey: snap?.scopeKey || "", analysisVersion: snap?.analysisVersion || "",
+    analysisProgressFeature: true,
+    analysisProgress: getAnalysisProgress(snap),
     tableName: snap && snap.meta ? snap.meta.name || "" : "",
     linkCount: snap && Array.isArray(snap.digests) ? snap.digests.length : 0,
     rowCount: snap ? Number(snap.rowCount) || 0 : 0,
@@ -187,11 +222,24 @@ async function handleRequest(req, res) {
   }
 
   try {
+    if (req.method === "GET" && pathname === "/api/analysis/progress") {
+      const snap = readJson(FILES.snapshot, null);
+      const total = analysisTotal(snap);
+      return sendJson(req, res, 200, {
+        ok: true,
+        scopeKey: snap?.scopeKey || "",
+        analysisVersion: snap?.analysisVersion || "",
+        total, batchSize: BATCH_SIZE,
+        runs: getAnalysisProgress(snap, total)
+      });
+    }
+
     /* ---------- 1. 插件推送最新状态 ---------- */
     if (req.method === "POST" && pathname === "/api/sync") {
       const body = await readBody(req);
       const now = Date.now();
       const rows = Array.isArray(body.rows) ? body.rows : null;
+      if(rows && body.rowCount!=null && Number(body.rowCount)!==rows.length) return sendJson(req,res,400,{ok:false,msg:"声明的明细行数与实际行数不一致"});
       const snapshot = {
         syncedAt: now,
         syncedAtIso: new Date(now).toISOString(),
@@ -221,14 +269,12 @@ async function handleRequest(req, res) {
         actionStats: body.actionStats || null
       });
 
-      if (rows !== null) {
-        writeJson(FILES.rows, { syncedAt: now, count: rows.length, headers: snapshot.headers, rows });
-      }
+      storage.stageRows(FILES,snapshot,rows,readJson,writeJson);
       writeJson(FILES.snapshot, snapshot);
       return sendJson(req, res, 200, {
         ok: true,
         syncedAt: now,
-        scopeKey: snapshot.scopeKey, analysisVersion: snapshot.analysisVersion,
+        batchId: snapshot.batchId, scopeKey: snapshot.scopeKey, analysisVersion: snapshot.analysisVersion,
         linkCount: snapshot.digests.length,
         rowCount: snapshot.rowCount
       });
@@ -275,16 +321,18 @@ async function handleRequest(req, res) {
       return sendJson(req, res, 200, Object.assign({}, snap, {
         totalDigests: (snap.digests || []).length,
         matchedDigests: totalMatched,
-        digests
+        digests:digests.map(digestForAgent)
       }));
     }
 
     /* ---------- 3. Agent 查询原始明细行 ---------- */
     if (req.method === "GET" && pathname === "/api/rows") {
-      const box = readJson(FILES.rows, null);
+      const box = storage.currentRows(FILES,readJson);
       if (!box || !Array.isArray(box.rows)) {
         return sendJson(req, res, 404, { ok: false, msg: "暂无原始明细行数据，请先在看板导入利润表并推送" });
       }
+      const expectedBatch=parsed.searchParams.get("batchId");
+      if(expectedBatch && expectedBatch!==box.batchId) return sendJson(req,res,409,{ok:false,msg:"报表已切换，请重新读取快照"});
       const linkId = (parsed.searchParams.get("linkId") || "").trim().toLowerCase();
       const shop = (parsed.searchParams.get("shop") || "").trim().toLowerCase();
       const from = (parsed.searchParams.get("from") || "").trim();
@@ -292,7 +340,10 @@ async function handleRequest(req, res) {
       const limit = Math.max(1, Math.min(5000, Number(parsed.searchParams.get("limit")) || 500));
 
       let rows = box.rows;
-      if (linkId) rows = rows.filter((r) => String(r["店铺款式编码"] || "").trim().toLowerCase() === linkId);
+      if (linkId) {
+        const {linkMatch}=require('../extension/operations');
+        rows=rows.filter(row=>linkMatch(row,linkId));
+      }
       if (shop) rows = rows.filter((r) => String(r["店铺名称"] || "").toLowerCase().includes(shop));
       if (from) rows = rows.filter((r) => String(r["日期"] || "").slice(0, 10) >= from);
       if (to) rows = rows.filter((r) => String(r["日期"] || "").slice(0, 10) <= to);
@@ -300,6 +351,7 @@ async function handleRequest(req, res) {
       return sendJson(req, res, 200, {
         ok: true,
         syncedAt: box.syncedAt || null,
+        batchId: box.batchId || null,
         total: rows.length,
         returned: Math.min(rows.length, limit),
         truncated: rows.length > limit,
@@ -391,9 +443,7 @@ async function handleRequest(req, res) {
         scopeKey: String(body.scopeKey || ""),
         planSuggestions
       };
-      const old = readJson(FILES.proposals, []);
-      const next = [prop].concat(Array.isArray(old) ? old : []).slice(0, 30);
-      writeJson(FILES.proposals, next);
+      await storage.addProposal(FILES.proposals,writeJson,prop);
       return sendJson(req, res, 200, {
         ok: true,
         id: prop.id,
@@ -405,16 +455,14 @@ async function handleRequest(req, res) {
       const body = await readBody(req);
       const ids = new Set((Array.isArray(body.ids) ? body.ids : [body.id]).filter(Boolean).map(String));
       const status = body.status === "dismissed" ? "dismissed" : "applied";
-      const old = readJson(FILES.proposals, []);
       let changed = 0;
-      const next = (Array.isArray(old) ? old : []).map((p) => {
+      await storage.editProposals(FILES.proposals,writeJson,list=>list.map(p=>{
         if (p && ids.has(String(p.id))) {
           changed++;
           return Object.assign({}, p, { status, handledAt: Date.now() });
         }
         return p;
-      });
-      if (changed) writeJson(FILES.proposals, next);
+      }));
       return sendJson(req, res, 200, { ok: true, updated: changed });
     }
 
@@ -428,7 +476,7 @@ async function handleRequest(req, res) {
 function startServer(port, host) {
   const snapshot = readJson(FILES.snapshot,null);
   history.archive(readJson(FILES.diagnosis, null),snapshot);
-  history.upgradeFigures(snapshot,writeJson,() => readJson(FILES.rows,null));
+  history.upgradeFigures(snapshot,writeJson,() => storage.currentRows(FILES,readJson,snapshot));
   const srv = http.createServer(handleRequest);
   return new Promise((resolve, reject) => {
     srv.on("error", reject);

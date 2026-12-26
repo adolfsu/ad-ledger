@@ -13,8 +13,9 @@ const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
 const { setTimeout: delay } = require("node:timers/promises");
-const { INSTRUCTIONS } = require("./analysis.js");
+const { INSTRUCTIONS, digestForAgent } = require("./analysis.js");
 const { CLIENTS } = require("./clients.js");
+const storage = require("./storage.js");
 
 const { dataDir: DATA_DIR, port, token, installedTarget } = require("./settings.js");
 const { normalizeDiagnosisItems, normalizePlanSuggestions } = require("../extension/ai-core.js");
@@ -82,6 +83,7 @@ const TOOLS = [
         linkId: { type: "string", description: "链接 ID（店铺款式编码）" },
         shop: { type: "string", description: "店铺名称关键词" },
         from: { type: "string", description: "开始日期 YYYY-MM-DD" },
+        batchId: { type: "string", description: "快照的同步批次，用于确认读取同一份明细" },
         to: { type: "string", description: "结束日期 YYYY-MM-DD" },
         limit: { type: "number", description: "最多返回行数，默认 200，上限 2000" }
       }
@@ -213,7 +215,7 @@ async function analyzeCurrent(args) {
   return result;
 }
 
-function callTool(name, args) {
+async function callTool(name, args) {
   args = args || {};
   if (name === "analyze_ad_links") return analyzeCurrent(args);
   if (name === "get_board_snapshot") {
@@ -229,15 +231,17 @@ function callTool(name, args) {
     if (Number(args.minAd) > 0) digests = digests.filter((d) => Number(d.totalAd || 0) >= Number(args.minAd));
     const matched = digests.length;
     if (Number(args.limit) > 0) digests = digests.slice(0, Number(args.limit));
-    return Object.assign({}, snap, { totalDigests: (snap.digests || []).length, matchedDigests: matched, digests });
+    return Object.assign({}, snap, { totalDigests: (snap.digests || []).length, matchedDigests: matched, digests:digests.map(digestForAgent) });
   }
   if (name === "get_link_rows") {
-    const box = readJson(FILES.rows, null);
+    const box = storage.currentRows(FILES,readJson);
     if (!box || !Array.isArray(box.rows)) return { error: "暂无原始明细行数据。" };
+    if(args.batchId && args.batchId!==box.batchId) return {error:"报表已切换，请重新读取快照"};
     let rows = box.rows;
     if (args.linkId) {
       const id = String(args.linkId).trim().toLowerCase();
-      rows = rows.filter((r) => String(r["店铺款式编码"] || "").trim().toLowerCase() === id);
+      const {linkMatch}=require('../extension/operations');
+      rows = rows.filter(row=>linkMatch(row,id));
     }
     if (args.shop) {
       const s = String(args.shop).toLowerCase();
@@ -246,7 +250,7 @@ function callTool(name, args) {
     if (args.from) rows = rows.filter((r) => String(r["日期"] || "").slice(0, 10) >= String(args.from));
     if (args.to) rows = rows.filter((r) => String(r["日期"] || "").slice(0, 10) <= String(args.to));
     const limit = Math.max(1, Math.min(2000, Number(args.limit) || 200));
-    return { syncedAt: box.syncedAt, total: rows.length, returned: Math.min(rows.length, limit), rows: rows.slice(0, limit) };
+    return { syncedAt: box.syncedAt, batchId:box.batchId||null, total: rows.length, returned: Math.min(rows.length, limit), rows: rows.slice(0, limit) };
   }
   if (name === "get_presets_and_habits") {
     const p = readJson(FILES.presets, null);
@@ -289,8 +293,7 @@ function callTool(name, args) {
       scopeKey: String(args.scopeKey || ""),
       planSuggestions
     };
-    const old = readJson(FILES.proposals, []);
-    writeJson(FILES.proposals, [prop].concat(Array.isArray(old) ? old : []).slice(0, 30));
+    await storage.addProposal(FILES.proposals,writeJson,prop);
     return { ok: true, id: prop.id, msg: "建议单已推回看板，等待用户在看板内审核确认。" };
   }
   return { error: "未知工具：" + name };

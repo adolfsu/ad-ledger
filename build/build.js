@@ -82,7 +82,7 @@ script = must(script, `onerror="this.style.display='none'"`, 'data-imgfail="hide
 const nGet = script.split("localStorage.getItem(").length - 1;
 const nSet = script.split("localStorage.setItem(").length - 1;
 const nDel = script.split("localStorage.removeItem(").length - 1;
-if (nGet !== 11 || nSet !== 15 || nDel !== 0) {
+if (nGet !== 11 || nSet !== 13 || nDel !== 0) {
   throw new Error(`localStorage 调用数量变了（get=${nGet} set=${nSet} del=${nDel}），请检查存储适配层`);
 }
 script = script.split("localStorage.getItem(").join("ST.get(");
@@ -139,6 +139,7 @@ const headOut =
 
 const appHtml = `${headOut}\n${markup.trimEnd()}
 <script src="store.js"></script>
+<script src="operations.js"></script>
 <script src="app.js"></script>
 <script src="sync.js"></script>
 <script src="import.js"></script>
@@ -146,6 +147,9 @@ const appHtml = `${headOut}\n${markup.trimEnd()}
 <script src="reports.js"></script>
 <script src="report-library.js"></script>
 <script src="report-view.js"></script>
+<script src="model-api.js"></script>
+<script src="analysis-tasks.js"></script>
+<script src="workbench.js"></script>
 <script src="ai.js"></script>
 </body>
 </html>

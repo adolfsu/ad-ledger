@@ -4,6 +4,13 @@
 
 日常筛选与存储在本机完成。使用内置 AI 时，插件将分析摘要发给配置的模型接口。也可选用本机 Agent，或通过坚果云 WebDAV 同步记录和习惯。
 
+## 源码与数据
+
+- GitHub：<https://github.com/adolfsu/ad-ledger>
+- CNB：<https://cnb.cool/adolfsu/ad-ledger>
+
+仓库只保存程序源码、测试和维护文档，不包含真实店铺、商品或经营明细。浏览器报表数据留在本机；本机 Agent 的运行数据写入 `bridge/data/`，该目录及扩展压缩包均不会提交到仓库。
+
 ## 功能
 
 - **严重亏损提醒**（扩展版）　打开看板默认进入「明细」。顶部轮播当前方案命中亏损线的链接，点商品看趋势，点数量筛出对应明细。
@@ -20,16 +27,17 @@
 
 | 方式 | 说明 |
 | --- | --- |
-| 单文件版 `index.html` | 双击即用，零外部依赖，数据存在浏览器 `localStorage` |
+| 单文件版 `index.html` | 双击即可打开。浏览器用 IndexedDB 保存报表、调整记录和计划，用 `localStorage` 保存偏好设置和报表索引。 |
 | Edge / Chrome 扩展 `extension/` | 额外支持聚水潭一键抓取、下载监听、坚果云云同步、AI 诊断与本地 Agent 接口 |
 
-安装步骤见 [插件安装说明.md](插件安装说明.md)：`edge://extensions/` 或 `chrome://extensions/` → 开发者模式 → 加载已解压的扩展程序 → 选择 `extension` 目录。
+在 `edge://extensions/` 或 `chrome://extensions/` 打开开发者模式，选择「加载已解压的扩展程序」，选中 `extension` 目录。切换扩展目录前，可在旧看板的「付费调整记录」导出 JSON 备份，再到新看板导入。详细步骤见 [插件安装说明](插件安装说明.md)。
 
 ## 目录
 
 ```
-投放利润看板/
-├─ index.html          ← 唯一源码（单文件版），改逻辑只改这里
+利润查看及付费记录/
+├─ index.html          ← 单文件入口及两个版本共用的看板源码
+├─ 启用本机Agent.cmd   ← 配置本机服务、登录启动项和 Agent 客户端
 ├─ 启动本地AI接口.bat  ← 启动本机 127.0.0.1:3847 本地 Agent 接口服务
 ├─ bridge/             ← 本地 Agent 接口（HTTP + MCP）与接入文档
 │  ├─ server.js        ← 零依赖本机 HTTP 接口服务 + 自动落盘 bridge/data/
@@ -38,7 +46,8 @@
 ├─ build/
 │  ├─ build.js         ← 从 index.html 拆出 extension/（node build/build.js）
 │  └─ icons.js         ← 生成扩展图标（node build/icons.js）
-└─ extension/          ← 构建产物，Edge / Chrome 直接加载这个目录
+├─ tests/              ← AI 诊断、运营巡检与本机服务回归测试
+└─ extension/          ← 浏览器直接加载的目录，含扩展专用源码和生成的页面
    ├─ manifest.json
    ├─ app.html / app.js / store.js / sync.js
    ├─ import.js        ← 聚水潭导出文件的读取（扩展版）
@@ -48,12 +57,18 @@
    └─ bg.js            ← 后台：云同步、下载监听、一键抓取、AI/本地接口代理
 ```
 
-改完 `index.html` 要跑一次 `node build/build.js` 重新生成 `extension/`，否则扩展里还是旧代码。`manifest.json` 的版本号由构建脚本跟随页面上的版本徽章自动写入。
+构建和本机服务使用 Node.js 18 或更高版本。修改 `index.html` 后，在项目根目录运行 `node build/build.js`，生成 `extension/app.html` 和 `extension/app.js`，并同步 `manifest.json` 的版本号。扩展专用脚本在 `extension/` 中直接维护。
+
+提交前可运行构建自检和全部测试：
+
+```powershell
+node build/build.js
+node --test tests/analysis.test.js tests/operations.test.js tests/analysis-progress.test.cjs
+```
 
 ## 文档
 
 - [插件安装说明.md](插件安装说明.md) — 安装、云同步、AI 诊断与常见问题
 - [Agent 接入说明](extension/Agent接入说明.md) 包含四份客户端设置指令，也是插件复制按钮的内容来源。
 - [本机服务与报告接口](bridge/AGENT_API.md) 说明分批分析、推回诊断与查询历史报告的 HTTP 和 MCP 接口。
-- [CHANGELOG.md](CHANGELOG.md) — 版本更新记录
-- [AGENTS.md](AGENTS.md) — 开发约定与关键实现细节
+- [更新记录](CHANGELOG.md) — 版本变化与功能交付记录。

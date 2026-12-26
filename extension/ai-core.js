@@ -22,12 +22,14 @@
   CATEGORIES.forEach(function (c) { CAT_MAP[c.key] = c; });
 
   var FLAG_META = {
+    persistent: { label:'持续小亏',tone:'amber' },
+    decline: { label:'利润减少',tone:'amber' },
     consec_loss:        { label: "连续亏损",       tone: "red" },
     big_loss_1d:        { label: "单日大亏",       tone: "red" },
     big_loss_3d:        { label: "3日大亏",        tone: "red" },
     big_loss_7d:        { label: "7日大亏",        tone: "red" },
     good_profit_stable: { label: "稳健高利",       tone: "green" },
-    fake_high_profit:   { label: "疑似偶发高利",   tone: "amber" },
+    fake_high_profit:   { label: "高利待核实",   tone: "amber" },
     unstable_sales:     { label: "成交不稳定",     tone: "amber" },
     worsening:          { label: "走势恶化",       tone: "red" },
     improving:          { label: "亏损收窄/回暖",  tone: "blue" },
@@ -182,16 +184,8 @@
   }
 
   /* ---------------- 日期与数值工具 ---------------- */
-  function toNum(v) {
-    if (v == null || v === "") return NaN;
-    if (typeof v === "number") return isFinite(v) ? v : NaN;
-    const text = String(v).trim();
-    if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return NaN;
-    const n = Number(text.replace(/,/g, ""));
-    return Number.isFinite(n) ? n : NaN;
-  }
-  function num0(v) { var n = toNum(v); return isNaN(n) ? 0 : n; }
-  function r2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+  const ops = typeof module !== 'undefined' ? require('./operations.js') : root.__ops;
+  const r2 = ops.round;
   function r1(n) { return Math.round((Number(n) || 0) * 10) / 10; }
   function normKey(s) { return String(s || "").trim().toLowerCase(); }
   function pad2(n) { return (n < 10 ? "0" : "") + n; }
@@ -236,6 +230,10 @@
     }
 
     /* 1. 先按店铺过滤，找出数据覆盖到的最新日期与最早日期 */
+    const directory = ops.directory(rows||[]);
+    const shopDays = new Map();
+    let invalidRows = 0;
+    const unassigned=[];
     var validRows = [];
     const reportDates = new Set();
     var minDate = "", maxDate = "";
@@ -243,18 +241,22 @@
       var r = rows[i];
       if (!r) continue;
       var code = String(r["店铺款式编码"] || "").trim();
-      var d = String(r["日期"] || "").slice(0, 10);
-      if (!code || !/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+      const d = ops.dayOf(r);
       if (shopSet && !shopSet.has(r["店铺名称"] || "")) continue;
-      validRows.push(r);
+      if (!d) { invalidRows++; continue; }
+      if (!code) unassigned.push({date:d,profit:ops.number(r['利润-经营利润'])});
+      else validRows.push(r);
       reportDates.add(d);
+      const shop = String(r['店铺名称']||'').trim();
+      if (!shopDays.has(shop)) shopDays.set(shop,new Set());
+      shopDays.get(shop).add(d);
       if (!minDate || d < minDate) minDate = d;
       if (!maxDate || d > maxDate) maxDate = d;
     }
 
-    if (!validRows.length || !maxDate) {
+    if (!maxDate) {
       return {
-        scope: { latestDate: "", fromDate: "", toDate: "", windowDays: 0, totalRows: 0, totalLinks: 0, skippedCount: 0 },
+        scope: { latestDate: "", fromDate: "", toDate: "", windowDays: 0, totalRows: 0, totalLinks: 0, skippedCount: 0,invalidRows },
         digests: []
       };
     }
@@ -269,7 +271,8 @@
     /* 2. 预建记录索引与待办计划索引（按归一化 linkId） */
     var recMap = new Map();
     (records || []).forEach(function (rec) {
-      var lk = normKey(rec && rec.linkId);
+      if(!rec?.linkId) return;
+      var lk = directory.resolve(rec);
       if (!lk) return;
       if (!recMap.has(lk)) recMap.set(lk, []);
       recMap.get(lk).push(rec);
@@ -280,7 +283,8 @@
 
     var planMap = new Map();
     (plans || []).forEach(function (p) {
-      var lk = normKey(p && p.linkId);
+      if(!p?.linkId) return;
+      var lk = directory.resolve(p);
       if (!lk) return;
       if (!planMap.has(lk)) planMap.set(lk, []);
       planMap.get(lk).push(p);
@@ -291,15 +295,16 @@
     var windowRowCount = 0;
     for (var j = 0; j < validRows.length; j++) {
       var row = validRows[j];
-      var dt = String(row["日期"] || "").slice(0, 10);
-      if (dt < fromDate || dt > toDate) continue;
-      windowRowCount++;
+      var dt = ops.dayOf(row);
+      if(dt>=fromDate) windowRowCount++;
       var id = String(row["店铺款式编码"] || "").trim();
-      var lk = normKey(id);
+      var lk = ops.rowKey(row);
       var entry = linkMap.get(lk);
       if (!entry) {
         entry = {
-          linkId: id,
+          // 旧接口只有 linkId，跨店重号时分配唯一标识，原编码留给明细和台账。
+          linkId: directory.byCode.get(normKey(id)).size>1 || id.startsWith('@') ? '@'+encodeURIComponent(lk) : id,
+          code:id, productKey:lk,
           title: String(row["商品名称"] || "").trim(),
           shop: String(row["店铺名称"] || "").trim(),
           shops: new Set(),
@@ -309,23 +314,11 @@
       }
       if (!entry.title && row["商品名称"]) entry.title = String(row["商品名称"]).trim();
       if (row["店铺名称"]) entry.shops.add(String(row["店铺名称"]).trim());
-      var dayObj = entry.daysMap.get(dt);
-      if (!dayObj) {
-        dayObj = { d: dt, amt: 0, cost: 0, prof: 0, gm: 0, ad: 0 };
-        entry.daysMap.set(dt, dayObj);
-      }
-      if (["商品销售数据-商品销售金额(扣退)", "利润-经营利润", "利润-其中：推广费"].some(key => !Number.isFinite(toNum(row[key])))) entry.incomplete = true;
-      dayObj.amt += num0(row["商品销售数据-商品销售金额(扣退)"]);
-      dayObj.cost += num0(row["商品销售数据-商品销售成本(扣退)"]);
-      dayObj.prof += num0(row["利润-经营利润"]);
-      dayObj.gm += num0(row["利润-毛利额"]);
-      dayObj.ad += num0(row["利润-其中：推广费"]);
+      ops.addRow(entry.daysMap,dt,row);
     }
 
     var date3Start = shiftDate(toDate, -2);
     var date7Start = shiftDate(toDate, -6);
-    const coversLastDays = n => spanDays >= n && winDates.slice(-n).every(date => reportDates.has(date));
-    const covers3d = coversLastDays(3), covers7d = coversLastDays(7);
     const reportDays = winDates.filter(date => reportDates.has(date)).length;
     const adjustmentDays = Number(opts.adjustmentDays ?? 7);
     const earliestAdjustment = adjustmentDays > 0 ? shiftDate(toDate, -adjustmentDays) : fromDate;
@@ -335,7 +328,13 @@
     var incompleteCount = 0;
 
     linkMap.forEach(function (entry, lk) {
-      if (entry.incomplete) { incompleteCount++; return; }
+      if (![...entry.daysMap.keys()].some(date=>date>=fromDate)) return;
+      const opsData=ops.inspect(entry,shopDays.get(entry.shop),reportDates,recMap.get(lk)||[],toDate,opts);
+      const selected=ops.period(entry.daysMap,toDate,spanDays);
+      const incomplete = selected.profit===null || selected.amount===null || selected.ad===null;
+      if(incomplete) incompleteCount++;
+      const covers3d=spanDays>=3 && opsData.periods[3].valid===3;
+      const covers7d=spanDays>=7 && opsData.periods[7].valid===7;
       var totalAmount = 0, totalCost = 0, totalProfit = 0, totalGm = 0, totalAd = 0;
       var activeDays = 0, adDays = 0, profitDays = 0, lossDays = 0;
       var maxSingleDayAmount = 0, maxSingleDayLoss = 0, maxLossDate = "";
@@ -343,7 +342,7 @@
       var lastDataDate = "", lastDayProfit = 0;
       var seriesFull = [];
 
-      /* 按完整自然日窗口展开，缺失天按 0 记，避免漏掉停单日或无推广日 */
+      /* 缺日仅作为序列占位，完整性由各商品和指标分别判断。 */
       for (var w = 0; w < winDates.length; w++) {
         var wd = winDates[w];
         var cell = entry.daysMap.get(wd);
@@ -376,10 +375,8 @@
         }
         seriesFull.push({
           d: wd,
-          amt: r2(amt),
-          ad: r2(ad),
-          prof: r2(prof),
-          pr: amt > 0 ? r1(prof / amt * 100) : null,
+          amt: cell?.amt ?? null, ad: cell?.ad ?? null, prof: cell?.prof ?? null,
+          pr: amt > 0 && prof !== null ? r1(prof / amt * 100) : null,
           hasRow: !!cell
         });
       }
@@ -388,9 +385,9 @@
       var minAd = Number(preset.minAd) || 0;
       var minAmount = Number(preset.minAmount) || 0;
       var includeNoAd = !!preset.includeNoAd;
-      if (!includeNoAd && totalAd <= 0) { skippedCount++; return; }
-      if (minAd > 0 && totalAd < minAd) { skippedCount++; return; }
-      if (minAmount > 0 && totalAmount < minAmount) { skippedCount++; return; }
+      if (!opts.daily && !includeNoAd && totalAd <= 0) { skippedCount++; return; }
+      if (!opts.daily && minAd > 0 && totalAd < minAd) { skippedCount++; return; }
+      if (!opts.daily && minAmount > 0 && totalAmount < minAmount) { skippedCount++; return; }
 
       /* 连续亏损天数：
        *  - consecLossDays: 从窗口末尾（最近有数据的那天起往前）连续亏损的天数
@@ -432,8 +429,9 @@
       var cvAmount = avgDailyAmount > 0 ? stdAmt / avgDailyAmount : 0;
 
       /* 走势：前半段 vs 后半段（至少 4 天才评） */
-      var trend = "stable";
-      if (spanDays >= 4 && reportDays === spanDays) {
+      var trend = "unknown";
+      if (spanDays >= 4 && selected.rows===spanDays && !incomplete) {
+        trend = "stable";
         var mid = Math.floor(spanDays / 2);
         var p1Amt = 0, p1Prof = 0, p2Amt = 0, p2Prof = 0;
         for (var u = 0; u < spanDays; u++) {
@@ -465,7 +463,7 @@
           item: rc.item || "",
           before: rc.before || "",
           after: rc.after || "",
-          reason: rc.reason || "",
+          reason: rc.reason || "", next:rc.next||"", goal:rc.goal||"净利润",
           gstat: rc.gstat || "进行中",
           verdict: vd ? vd.t : ""
         };
@@ -482,7 +480,7 @@
       /* 命中硬规则标记 */
       var hitFlags = [];
       var hitConsec = consecLossDays > 0 && consecLossDays >= th.consecLossDays;
-      var hit1d = maxSingleDayLoss > 0 && maxSingleDayLoss >= th.bigLoss1d;
+      var hit1d = lastDataDate===toDate && profit1d<0 && -profit1d>=th.bigLoss1d;
       var hit3d = covers3d && profit3d < 0 && -profit3d >= th.bigLoss3d;
       var hit7d = covers7d && profit7d < 0 && -profit7d >= th.bigLoss7d;
       if (hitConsec) hitFlags.push("consec_loss");
@@ -491,21 +489,21 @@
       if (hit7d) hitFlags.push("big_loss_7d");
 
       var minRequiredActiveDays = Math.max(2, Math.ceil(spanDays * th.minStableRatio));
-      var isStableSales =
+      var isStableSales = selected.rows===spanDays && !incomplete &&
         activeDays >= minRequiredActiveDays &&
         top1DayShare <= th.maxTop1DayShare &&
         avgDailyAmount >= th.minDailyAmount &&
         trend !== "cliff_drop";
 
-      var isHighProfit = !isNaN(profitRate) && profitRate > th.goodProfitRate && totalProfit > 0;
+      var isHighProfit = !incomplete && !isNaN(profitRate) && profitRate > th.goodProfitRate && totalProfit > 0;
       if (isHighProfit && isStableSales) hitFlags.push("good_profit_stable");
       else if (isHighProfit && !isStableSales) hitFlags.push("fake_high_profit");
 
       var isUnstable =
-        (activeDays > 0 && activeDays < minRequiredActiveDays && totalAd > 0) ||
+        selected.rows===spanDays && !incomplete && ((activeDays > 0 && activeDays < minRequiredActiveDays && totalAd > 0) ||
         (cvAmount >= 1.15 && totalAd > 0) ||
         (top1DayShare > 0.72 && activeDays <= 2 && totalAd > 0) ||
-        trend === "cliff_drop";
+        trend === "cliff_drop");
       if (isUnstable) hitFlags.push("unstable_sales");
       if (trend === "worsening") hitFlags.push("worsening");
       if (trend === "improving") hitFlags.push("improving");
@@ -521,7 +519,7 @@
       var recentAdjIn3d = recentRecs.length && recentRecs[0].daysAgo != null && recentRecs[0].daysAgo <= 3;
       var repeatedInvalid = recentRecs.slice(0, 2).filter(function (x) { return /无效/.test(x.verdict || ""); }).length >= 1;
 
-      if (totalAd <= 0 && totalAmount < th.minDailyAmount) {
+      if (totalProfit>=0 && lossDays===0 && totalAd <= 0 && totalAmount < th.minDailyAmount) {
         localCategory = "ignore";
         localUrgency = 1;
         localReason = "无推广费且体量较小，优先度低。";
@@ -529,7 +527,7 @@
       } else if (
         (hitConsec && (hit3d || hit7d)) ||
         (hit7d && (trend === "worsening" || repeatedInvalid || isUnstable)) ||
-        (totalAmount <= 0 && totalAd >= th.bigLoss1d)
+        (activeDays===0 && totalAmount===0 && totalAd>=th.bigLoss1d && totalProfit<0 && !incomplete && selected.orders===0 && !selected.refund)
       ) {
         localCategory = "stop";
         localUrgency = 5;
@@ -541,7 +539,7 @@
           repeatedInvalid ? "且近期调整判定无效" : ""
         ].filter(Boolean).join("，") + "。";
         localAction = "先定位亏损扩大的日期，对照当天的扣退成交额、推广费和调整记录。";
-      } else if (hitConsec || bigLossHits > 0) {
+      } else if (hitConsec || bigLossHits > 0 || opsData.persistent) {
         if (recentAdjIn3d && trend === "improving" && !hit7d) {
           localCategory = "watch";
           localUrgency = 3;
@@ -580,13 +578,20 @@
         localAction = "保持当前设置继续观察。";
       }
 
+      if (opsData.persistent) hitFlags.push('persistent');
+      if (opsData.delta < 0) hitFlags.push('decline');
+      if (incomplete) {
+        localCategory = selected.profit<0 ? 'adjust':'watch';
+        localReason = '关键字段不完整，先核查原表。';
+        localAction = '核实缺失字段后再判断原因。';
+      }
       const previousDay = seriesFull.at(-2), lastDay = seriesFull.at(-1);
-      const afterAdjustmentWorse = !!(latestRecordDate >= earliestAdjustment && latestRecordDate >= fromDate && previousDay?.hasRow && lastDay.hasRow &&
+      const afterAdjustmentWorse = !!(latestRecordDate >= earliestAdjustment && latestRecordDate >= fromDate && previousDay?.prof!=null && lastDay.prof!=null &&
         previousDay.d > latestRecordDate && lastDay.prof < 0 && lastDay.prof < previousDay.prof);
       if (afterAdjustmentWorse) hitFlags.push("after_adjustment");
-      if (previousDay?.hasRow && lastDay.hasRow && lastDay.amt < previousDay.amt && lastDay.ad > 0 && lastDay.ad >= previousDay.ad) hitFlags.push("sales_ad_change");
+      if (previousDay?.prof!=null && lastDay.prof!=null && lastDay.amt!=null && previousDay.amt!=null && previousDay.ad!=null && lastDay.amt < previousDay.amt && lastDay.ad > 0 && lastDay.ad >= previousDay.ad) hitFlags.push("sales_ad_change");
       digests.push({
-        linkId: entry.linkId,
+        code:entry.code, productKey:lk, ops:opsData, incomplete, linkId: entry.linkId,
         title: entry.title || ("链接 " + entry.linkId),
         shop: entry.shop || Array.from(entry.shops)[0] || "",
         shops: Array.from(entry.shops),
@@ -597,25 +602,25 @@
         lossDays: lossDays,
         consecLossDays: consecLossDays,
         maxConsecLossDays: maxConsecLossDays,
-        totalAmount: r2(totalAmount),
-        totalCost: r2(totalCost),
-        totalProfit: r2(totalProfit),
-        totalGm: r2(totalGm),
-        totalAd: r2(totalAd),
-        profitRate: isNaN(profitRate) ? null : r1(profitRate),
-        adRate: isNaN(adRate) ? null : r1(adRate),
-        roi: isNaN(roi) ? null : roi,
+        totalAmount: selected.amount,
+        totalCost: selected.cost,
+        totalProfit: selected.profit,
+        totalGm: selected.gm,
+        totalAd: selected.ad,
+        profitRate: selected.profit===null || selected.amount===null || isNaN(profitRate) ? null : r1(profitRate),
+        adRate: incomplete || isNaN(adRate) ? null : r1(adRate),
+        roi: incomplete || isNaN(roi) ? null : roi,
         avgDailyAmount: r2(avgDailyAmount),
         avgDailyProfit: r2(avgDailyProfit),
         avgDailyAd: r2(avgDailyAd),
-        profit1d: r2(profit1d),
+        profit1d: seriesFull.at(-1).prof,
         profit3d: r2(profit3d),
         profit7d: r2(profit7d),
         covers3d, covers7d,
         maxSingleDayLoss: r2(maxSingleDayLoss),
         maxLossDate,
         lastDataDate: lastDataDate,
-        lastDayProfit: r2(lastDayProfit),
+        lastDayProfit: lastDayProfit==null?null:r2(lastDayProfit),
         activeRatio: r2(activeRatio),
         top1DayShare: r2(top1DayShare),
         cvAmount: r2(cvAmount),
@@ -642,8 +647,11 @@
       return b.totalAmount - a.totalAmount;
     });
 
+    const unmatched=unassigned.filter(row=>row.date>=fromDate);
+    const unassignedProfit=unmatched.every(row=>Number.isFinite(row.profit))?r2(unmatched.reduce((sum,row)=>sum+row.profit,0)):null;
     return {
       scope: {
+        unassignedRows:unmatched.length,unassignedProfit,
         latestDate: maxDate,
         requestedDays: days,
         fromDate: fromDate,
@@ -653,7 +661,7 @@
         reportDays,
         totalLinks: digests.length,
         skippedCount: skippedCount,
-        incompleteCount,
+        incompleteCount, invalidRows,
         shops: shopSet ? Array.from(shopSet) : []
       },
       digests: digests
@@ -681,7 +689,7 @@
     const t = preset.thresholds, flags = new Set(d.hitFlags), facts = new Map();
     if (flags.has("big_loss_3d")) facts.set("big_loss_3d", `近3日净亏 ¥${-d.profit3d}，达到方案亏损线 ¥${t.bigLoss3d}。`);
     if (flags.has("big_loss_7d")) facts.set("big_loss_7d", `近7日净亏 ¥${-d.profit7d}，达到方案亏损线 ¥${t.bigLoss7d}。`);
-    if (flags.has("big_loss_1d")) facts.set("big_loss_1d", `${d.maxLossDate} 单日净亏 ¥${d.maxSingleDayLoss}，达到方案亏损线 ¥${t.bigLoss1d}。`);
+    if (flags.has("big_loss_1d")) facts.set("big_loss_1d", `${scope.toDate} 单日净亏 ¥${-d.profit1d}，达到方案亏损线 ¥${t.bigLoss1d}。`);
     if (flags.has("consec_loss")) facts.set("consec_loss", `截至 ${d.lastDataDate} 已连续亏损 ${d.consecLossDays} 天，方案标准为 ${t.consecLossDays} 天。`);
     const prev = d.dailySeries.at(-2), last = d.dailySeries.at(-1);
     if (d.afterAdjustmentWorse) facts.set("after_adjustment", `${d.latestRecordDate} 调整后，经营利润从 ${prev.d} 的 ¥${prev.prof} 降至 ${last.d} 的 ¥${last.prof}。`);
@@ -691,7 +699,10 @@
     if (d.trend === "worsening") facts.set("worsening", "区间后半段的日均净利润低于前半段。");
     if (d.trend === "improving") facts.set("improving", "区间后半段的日均净利润高于前半段。");
     if (d.trend === "cliff_drop") facts.set("cliff_drop", "区间后半段的日均扣退成交额明显低于前半段。");
-    facts.set("period_profit", `区间经营利润 ¥${d.totalProfit}，推广费 ¥${d.totalAd}。`);
+    if (d.ops?.persistent) facts.set('persistent','近7/14天存在多日累计亏损。');
+    if (d.ops?.delta<0) facts.set('decline','完整七天较上期少赚 ¥'+(-d.ops.delta)+'。');
+    const money = value => value==null?'缺失':'¥'+value;
+    facts.set('period_profit','区间经营利润 '+money(d.totalProfit)+'，推广费 '+money(d.totalAd)+'。');
 
     const severe = d.hitFlags.some(key => key.startsWith("big_loss_"));
     const baseline = observationBaseline(d, scope, preset);
@@ -811,7 +822,7 @@
       p1d: daily.at(-1)?.hasRow ? d.profit1d : null,
       p3d: d.covers3d ? d.profit3d : null,
       p7d: d.covers7d ? d.profit7d : null,
-      max1dLoss: d.maxSingleDayLoss,
+      max1dLoss: d.maxSingleDayLoss, maxLossDate:d.maxLossDate,
       top1Share: d.top1DayShare,
       cv: d.cvAmount,
       trend: d.trend,
@@ -820,6 +831,7 @@
       localPre: d.localCategory,
       daily: daily.slice(-7).map(function (x) { return x.hasRow ? x.d + ":额" + x.amt + "/费" + x.ad + "/利" + x.prof : x.d + ":无报表行"; })
     };
+    if (d.ops?.stage === "新品" || d.ops?.stage === "可能为新品") out.stage="可能为新品";
     if (d.recentRecs && d.recentRecs.length) {
       out.recs = d.recentRecs.map(function (r) {
         return r.date + "(" + r.daysAgo + "天前) " + (r.item || r.plan) + " " + (r.before || "") + "→" + (r.after || "") + (r.verdict ? " [" + r.verdict + "]" : "");
@@ -850,6 +862,7 @@
 
     var sys = [
       "按报表与用户规则检索、分类、排序。breakEvenRoi 是本区间盈亏平衡参考。实际投产、日限额、出价和应调幅度均无报表依据，禁止推断或开具参数。只选择本链接有证据的核查方向。",
+      "未标注阶段时按常规成熟商品处理，输出不要标注商品阶段。只有 stage 明确为“可能为新品”时，才提及可能为新品并按新品测款规则分析。",
       "严格遵守以下 6 个固定分类 key（只能填这 6 个英文 key 之一）：",
       CATEGORIES.map(function (c) { return "- " + c.key + "（" + c.label + "）：" + c.desc; }).join("\n"),
       "",

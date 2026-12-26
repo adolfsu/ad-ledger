@@ -11,13 +11,41 @@
   "use strict";
   /* 版本号用于判断「已开的旧标签页里跑的是不是这一版」。
      重复注入时先摘掉旧监听再挂新的，否则两个版本会抢着回消息，旧的那个先答就白改了。 */
-  var JST_VER = "3.1";
+  var JST_VER = "3.2";
   window.__adledgerJst = JST_VER;
 
   var BASE = "https://pf.erp321.com/WebApi/PF/";
   var UV = "?uvalue=pfcweb_profit-report.goods-profit";
+  var runRequests = new Map();
 
-  function call(path, data, page) {
+  function timedRequest(runId, timeout, action) {
+    var controller = new AbortController(), requests = null, timer;
+    if (runId) {
+      requests = runRequests.get(runId);
+      if (!requests) { requests = new Set(); runRequests.set(runId, requests); }
+      requests.add(controller);
+    }
+    timer = setTimeout(function () { controller.abort(); }, timeout);
+    var aborted = new Promise(function (_, reject) {
+      controller.signal.addEventListener("abort", function () { reject(new Error("请求已取消或超时")); }, {once:true});
+    });
+    return Promise.race([Promise.resolve().then(function () { return action(controller.signal); }),aborted]).finally(function () {
+      clearTimeout(timer);
+      if (requests) {
+        requests.delete(controller);
+        if (!requests.size) runRequests.delete(runId);
+      }
+    });
+  }
+
+  function cancelRun(runId) {
+    var requests = runRequests.get(runId);
+    if (!requests) return;
+    requests.forEach(function (controller) { controller.abort(); });
+    runRequests.delete(runId);
+  }
+
+  function call(path, data, page, runId) {
     var body = {
       uid: "", coid: "", ip: "",
       page: page || { currentPage: 1, pageSize: 25 },
@@ -25,12 +53,13 @@
       ssProjectType: "SS",
       ssClientType: "Web"
     };
-    return fetch(BASE + path + UV, {
+    return timedRequest(runId, 30000, function (signal) { return fetch(BASE + path + UV, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
-    }).then(function (r) {
+      body: JSON.stringify(body),
+      signal: signal
+    }); }).then(function (r) {
       return r.text().then(function (t) {
         if (!r.ok) throw new Error(path + " HTTP " + r.status + " " + t.slice(0, 160));
         var j;
@@ -104,10 +133,11 @@
     return b.join("，") || "未知原因";
   }
 
-  function fetchFile(url) {
+  function fetchFile(url, runId) {
     var gaps = [0, 700, 1200, 2000, 3000, 5000, 7000];
-    var i = 0, last = null;
+    var i = 0, last = null, signal;
     function next() {
+      if (signal && signal.aborted) return Promise.reject(new Error("已取消"));
       if (i >= gaps.length) {
         var e = new Error(diag(last));
         e.diag = diag(last);
@@ -115,7 +145,8 @@
       }
       var w = gaps[i++];
       return new Promise(function (res) { setTimeout(res, w); }).then(function () {
-        return fetch(url, { credentials: "include", cache: "no-store" });
+        if (signal && signal.aborted) throw new Error("已取消");
+        return fetch(url, { credentials: "include", cache: "no-store", signal: signal });
       }).then(function (r) {
         var ct = "";
         try { ct = r.headers.get("content-type") || ""; } catch (e2) {}
@@ -134,11 +165,15 @@
           return next();
         });
       }, function (e) {
+        if (signal && signal.aborted) throw new Error("已取消");
         last = { status: 0, ct: "", head: "请求失败：" + String((e && e.message) || e) };
         return next();
       });
     }
-    return next();
+    return timedRequest(runId, 120000, function (requestSignal) {
+      signal = requestSignal;
+      return next();
+    });
   }
 
   /* 实在取不回来时，让浏览器自己下：浏览器下载栈走的是顶层导航，Cookie / Referer 天然正确 */
@@ -159,7 +194,7 @@
   try {
     var fn = function (m, _s, resp) {
       if (m && m.type === "jst:file") {
-        fetchFile(m.url).then(function (r) {
+        fetchFile(m.url, m.runId).then(function (r) {
           resp({ ok: true, b64: r.b64, ct: r.ct, size: r.size, kind: r.kind });
         }).catch(function (e) {
           resp({ ok: false, msg: String((e && e.message) || e) });
@@ -170,8 +205,12 @@
         resp(kickDownload(m.url));
         return;
       }
+      if (m && m.type === "jst:cancel" && m.runId) {
+        cancelRun(m.runId);
+        return;
+      }
       if (!m || m.type !== "jst:api") return;
-      call(m.path, m.data, m.page).then(function (j) {
+      call(m.path, m.data, m.page, m.runId).then(function (j) {
         resp({ ok: true, json: j });
       }).catch(function (e) {
         resp({ ok: false, msg: String((e && e.message) || e) });

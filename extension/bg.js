@@ -176,9 +176,13 @@ async function ensureDirs(cfg) {
 }
 async function fetchRemote(cfg, meta) {
   const headers = {};
-  if (meta && meta.etag) headers["If-None-Match"] = meta.etag;
+  const cached = meta?.resource === url(cfg,cfg.path) && meta.etag && typeof meta.remoteEnc === "boolean";
+  if (cached) headers["If-None-Match"] = meta.etag;
   const r = await dav(cfg, "GET", cfg.path, { headers });
-  if (r.status === 304) return { status: "same" };
+  if (r.status === 304) {
+    if (!cached) throw new Error("远端未提供可核对的文件版本，请重试");
+    return { status: "same", etag: meta.etag, enc: meta.remoteEnc };
+  }
   /* 404 = 文件不存在；409 = 父目录不存在。首次同步时两者都当作「远端还没有」 */
   if (r.status === 404 || r.status === 409) return { status: "missing" };
   if (r.status === 401 || r.status === 403) throw new Error("账号或应用密码不正确（" + r.status + "）");
@@ -204,7 +208,7 @@ async function fetchRemote(cfg, meta) {
   }
   return { status: "ok", data, etag: r.headers.get("ETag") || "", enc: false };
 }
-async function putRemote(cfg, data, etag, remoteEnc) {
+async function putRemote(cfg, data, etag, remoteEnc, create) {
   /* 远端已经是加密的，就不能被未开加密的设备写成明文（避免悄悄降级） */
   const useEnc = !!cfg.enc || !!remoteEnc;
   let body;
@@ -216,6 +220,7 @@ async function putRemote(cfg, data, etag, remoteEnc) {
   }
   const headers = { "Content-Type": "application/json; charset=utf-8" };
   if (etag) headers["If-Match"] = etag;
+  else if (create) headers["If-None-Match"] = "*";
   const r = await dav(cfg, "PUT", cfg.path, { headers, body });
   if (r.status === 412) return { conflict: true };
   if (r.status === 409) return { ok: false, status: 409 };
@@ -233,9 +238,10 @@ async function readLocal() {
       return v && typeof v === "object" ? v : def;
     } catch (_) { return def; }
   };
-  const recs = pj(kv[K.recs], []);
+  const recs = JSON.parse(kv[K.recs] || "[]");
+  if(!Array.isArray(recs)) throw new Error("本机台账格式异常，请检查备份后重试");
   return {
-    records: Array.isArray(recs) ? recs : [],
+    records: recs,
     shops: pj(kv[K.shops], {}),
     imgs: pj(kv[K.imgs], {}),
     prefs: pj(kv[K.prefs], {}),
@@ -394,6 +400,28 @@ let running = null;
 
 const dataHash = (d) => stable({ r: byId(d.records), s: d.shops, i: d.imgs, p: d.prefs, ap: d.aiProfile || null });
 
+async function mergeToLocal(remote, meta) {
+  return navigator.locks.request("adlog-ledger", async () => {
+    const local = await readLocal(), merged = mergeData(local, remote, meta), patch = {};
+    if (!sameRecs(local.records, merged.records)) patch[K.recs] = JSON.stringify(merged.records);
+    const done = new Set(merged.records.filter(r=>r.planId).map(r=>String(r.planId)));
+    if (done.size) {
+      const key="adlog_plans_v1", plans=JSON.parse(await sget(key)||"[]");
+      const pending=plans.filter(p=>!done.has(String(p.id)));
+      if (pending.length!==plans.length) patch[key]=JSON.stringify(pending);
+    }
+    for (const k of ["shops","imgs","prefs","aiProfile"]) {
+      if (merged[k] && !same(local[k],merged[k])) patch[K[k]]=JSON.stringify(merged[k]);
+    }
+    const changed=Object.keys(patch).length>0;
+    if (changed) {
+      await sset(patch);
+      chrome.runtime.sendMessage({type:"sync:applied",count:merged.records.length}).catch(()=>{});
+    }
+    return {local,merged,changed};
+  });
+}
+
 async function syncNow() {
   if (running) return running;
   running = (async () => {
@@ -401,46 +429,26 @@ async function syncNow() {
     if (!cfg.user || !cfg.pass) {
       return { ok: false, code: "nocfg", msg: "还没填同步账号" };
     }
-    const meta = await getMeta();
-    const local = await readLocal();
-    const hash = dataHash(local);
+    const savedMeta = await getMeta();
+    const meta = savedMeta.resource && savedMeta.resource!==url(cfg,cfg.path) ? {deviceId:savedMeta.deviceId} : savedMeta;
 
-    let remote = null, etag = "", remoteEnc = false, got304 = false;
+    let remote = null, etag = "", remoteEnc = false, got304 = false, create = false;
     try {
       const fr = await fetchRemote(cfg, meta);
       if (fr.status === "ok") { remote = fr.data; etag = fr.etag; remoteEnc = !!fr.enc; }
-      else if (fr.status === "same") { got304 = true; etag = meta.etag || ""; }
+      else if (fr.status === "same") { got304 = true; etag = fr.etag; remoteEnc = fr.enc; }
+      else if (fr.status === "missing") create = true;
     } catch (e) {
       await patchMeta({ error: e.message, lastTryAt: Date.now() });
       return { ok: false, code: "net", msg: e.message };
     }
 
     /* 远端没变（304）+ 本机也没变 + 上次没有失败的推送 → 什么都不做，省一次上传 */
-    if (got304 && meta.etag && meta.localHash === hash) {
+    const applied=await mergeToLocal(remote,meta), merged=applied.merged, hash=dataHash(applied.local);
+    let localChanged=applied.changed;
+    if (got304 && !localChanged && meta.etag && meta.localHash === hash && (!cfg.enc || remoteEnc)) {
       const m2 = await patchMeta({ lastAt: Date.now(), lastCheckAt: Date.now(), error: "" });
       return { ok: true, code: "same", changed: false, msg: "已是最新", meta: m2 };
-    }
-
-    const merged = mergeData(local, remote, meta);
-    const localChanged =
-      !sameRecs(local.records, merged.records) ||
-      !same(local.shops, merged.shops) ||
-      !same(local.imgs, merged.imgs) ||
-      !same(local.prefs, merged.prefs) ||
-      !same(local.aiProfile || null, merged.aiProfile || null);
-
-    if (localChanged) {
-      const patch = {};
-      if (!sameRecs(local.records, merged.records)) patch[K.recs] = JSON.stringify(merged.records);
-      if (!same(local.shops, merged.shops)) patch[K.shops] = JSON.stringify(merged.shops);
-      if (!same(local.imgs, merged.imgs)) patch[K.imgs] = JSON.stringify(merged.imgs);
-      if (!same(local.prefs, merged.prefs)) patch[K.prefs] = JSON.stringify(merged.prefs);
-      if (!same(local.aiProfile || null, merged.aiProfile || null) && merged.aiProfile) {
-        patch[K.aiProfile] = JSON.stringify(merged.aiProfile);
-      }
-      await sset(patch);
-      /* 通知已打开的页面：数据变了，刷新一下才不会拿旧数据继续写 */
-      chrome.runtime.sendMessage({ type: "sync:applied", count: merged.records.length }).catch(() => {});
     }
 
     const build = (m) => ({
@@ -463,9 +471,9 @@ async function syncNow() {
     /* 304 时拿不到远端内容，但远端就等于上次合并的结果：只有本机指纹变了才需要上传，
        否则每次同步都会白传一遍（也白耗一次请求） */
     const needPush = got304
-      ? (meta.localHash !== hash || localChanged)
+      ? (meta.localHash !== hash || localChanged || (cfg.enc && !remoteEnc))
       : (firstSync ||
-         localChanged ||
+         localChanged || (cfg.enc && !remoteEnc) ||
          !sameRecs(remote.records || [], merged.records) ||
          !same(remote.shops || {}, merged.shops) ||
          !same(remote.linkImgs || remote.imgs || {}, merged.imgs) ||
@@ -476,30 +484,22 @@ async function syncNow() {
       const deviceId = await ensureDevice();
       payload.device = deviceId;
       try {
-        let res = await pushSafely(cfg, payload, etag, meta, remoteEnc);
+        let res = await pushSafely(cfg, payload, etag, meta, remoteEnc, create);
         if (res.conflict) {
           /* 别的设备刚写过：重拉、重合并、再写一次 */
           const again = await fetchRemote(cfg, {});
           if (again.status !== "ok") throw new Error("远端持续被占用，请稍后再试");
           remoteEnc = !!again.enc;
-          const merged2 = mergeData(await readLocal(), again.data, meta);
-          data = merged2;
-          payload = build(merged2);
+          const second = await mergeToLocal(again.data,meta);
+          localChanged ||= second.changed;
+          data = second.merged;
+          payload = build(data);
           payload.device = deviceId;
           res = await pushSafely(cfg, payload, again.etag, meta, remoteEnc);
           if (res.conflict) throw new Error("远端持续被占用，请稍后再试");
-          /* 第二轮合并可能又带回了远端的新数据，落到本机 */
-          const local2 = await readLocal();
-          const patch2 = {};
-          if (!sameRecs(local2.records, merged2.records)) patch2[K.recs] = JSON.stringify(merged2.records);
-          if (!same(local2.shops, merged2.shops)) patch2[K.shops] = JSON.stringify(merged2.shops);
-          if (!same(local2.imgs, merged2.imgs)) patch2[K.imgs] = JSON.stringify(merged2.imgs);
-          if (!same(local2.aiProfile || null, merged2.aiProfile || null) && merged2.aiProfile) {
-            patch2[K.aiProfile] = JSON.stringify(merged2.aiProfile);
-          }
-          if (Object.keys(patch2).length) await sset(patch2);
         }
-        newEtag = res.etag || newEtag;
+        if(!res.ok) throw new Error("远端写入未确认，请重试");
+        newEtag = res.etag || "";
         pushed = true;
       } catch (e) {
         await patchMeta({ error: e.message, lastTryAt: Date.now() });
@@ -509,6 +509,8 @@ async function syncNow() {
 
     const nextMeta = await patchMeta({
       etag: newEtag,
+      resource: url(cfg,cfg.path),
+      remoteEnc: pushed ? !!cfg.enc || remoteEnc : remoteEnc,
       deviceId: payload.device || meta.deviceId,
       knownIds: data.records.map((r) => String(r.id)),
       tombstones: pruneTomb(data.tombstones),
@@ -532,17 +534,17 @@ async function syncNow() {
 }
 
 /* 目录只在第一次或 409 时创建，其余时候直接 PUT，省请求配额 */
-async function pushSafely(cfg, payload, etag, meta, remoteEnc) {
+async function pushSafely(cfg, payload, etag, meta, remoteEnc, create) {
   const dirKey = cfg.base + "|" + cfg.path;
   if (meta.dirsReady !== dirKey) {
     await ensureDirs(cfg);
     await patchMeta({ dirsReady: dirKey });
   }
-  let res = await putRemote(cfg, payload, etag, remoteEnc);
+  let res = await putRemote(cfg, payload, etag, remoteEnc, create);
   if (res.conflict || res.ok) return res;
   if (res.status === 409) {
     await ensureDirs(cfg);
-    return putRemote(cfg, payload, etag, remoteEnc);
+    return putRemote(cfg, payload, etag, remoteEnc, create);
   }
   return res;
 }
@@ -562,64 +564,176 @@ async function ensureDevice() {
  * 全部走接口，不模拟页面点击；页面只是「带 Cookie 的请求通道」。
  */
 const JST_TMP = "adledger_jst_file_v1";
+const JST_DIAG_KEY = JST_TMP + ":diagnostic";
+const JST_DIAG_CAPTURE_KEY = JST_TMP + ":diagnosticCaptureNext";
 const JST_REPORT_URL = "https://ss.erp321.com/profit-report/goods-profit";
 const jstWait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* 取消：页面点「取消」时置位，抓取流程在每个可中断点检查一次就抛错退出。
  * 这样按钮、进度胶囊、后台循环三边同时收口，不会出现「界面关了后台还在跑」。 */
-let jstAbort = false;
-let jstRunning = false;
-function jstTick() { if (jstAbort) { const e = new Error("已取消"); e.canceled = true; throw e; } }
+let jstActiveTask = null;
+function jstTrace(task, stage, details = {}) {
+  if (!task?.diagnostic) return;
+  task.diagnostic.events.push({
+    stage,
+    at: Date.now(),
+    runElapsedMs: Math.round(performance.now() - task.startedClock),
+    ...details
+  });
+}
+function jstErrorDetail(error) {
+  const message=String(error?.message || error || "未知错误");
+  if(error?.canceled || /已取消/.test(message)) return "已取消";
+  if(error?.timeout || /超时|超过\s*\d+\s*秒/.test(message)) return "请求超时";
+  const http=message.match(/HTTP\s*(\d{3})/i);
+  if(http) return "HTTP "+http[1];
+  const page=message.match(/第\s*(\d+)\s*页/);
+  const counts=message.match(/应有\s*(\d+)\s*行.{0,12}实际\s*(\d+)\s*行/);
+  if(page&&counts) return `第 ${page[1]} 页行数校验失败，应有 ${counts[1]} 行，实际 ${counts[2]} 行`;
+  if(/JSON|不是合法格式/.test(message)) return "响应格式异常";
+  if(/页面没有响应|content script/i.test(message)) return "聚水潭页面脚本无响应";
+  if(/认证失败|未登录|权限/.test(message)) return "聚水潭认证或权限失败";
+  if(/文件|导出|下载/.test(message)) return "导出文件未取回";
+  return "请求或数据校验失败";
+}
+async function jstPersistDiagnostic(task) {
+  if (!task?.diagnostic) return;
+  task.diagnostic.finishedAt = Date.now();
+  task.diagnostic.totalElapsedMs = Math.round(performance.now() - task.startedClock);
+  await chrome.storage.local.set({[JST_DIAG_KEY]:task.diagnostic});
+}
+async function jstFinishDiagnostic(runId, result) {
+  const diagnostic = await sget(JST_DIAG_KEY);
+  if (!diagnostic || diagnostic.runId !== runId) return {ok:false};
+  diagnostic.import = {
+    outcome: result.outcome,
+    elapsedMs: Number.isFinite(result.elapsedMs) ? result.elapsedMs : null,
+    stagedReadElapsedMs: Number.isFinite(result.stagedReadElapsedMs) ? result.stagedReadElapsedMs : null,
+    decodeElapsedMs: Number.isFinite(result.decodeElapsedMs) ? result.decodeElapsedMs : null,
+    importElapsedMs: Number.isFinite(result.importElapsedMs) ? result.importElapsedMs : null,
+    error: result.error ? jstErrorDetail(result.error) : ""
+  };
+  diagnostic.import.at = Date.now();
+  await chrome.storage.local.set({[JST_DIAG_KEY]:diagnostic});
+
+  if (await sget(JST_DIAG_CAPTURE_KEY) === false) return {ok:true,downloaded:false};
+  const stamp = new Date(diagnostic.startedAt).toISOString().replace(/[-:]/g, "").replace(/T/, "-").slice(0, 15);
+  const url = "data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(diagnostic, null, 2));
+  await chrome.downloads.download({url,filename:`JST-Diagnostics/jst-run-${stamp}.json`,saveAs:false});
+  await chrome.storage.local.set({[JST_DIAG_CAPTURE_KEY]:false});
+  diagnostic.diagnosticFile = `JST-Diagnostics/jst-run-${stamp}.json`;
+  await chrome.storage.local.set({[JST_DIAG_KEY]:diagnostic});
+  return {ok:true,downloaded:true};
+}
+function jstTick(task) {
+  if (task?.canceled || (task && jstActiveTask !== task)) {
+    const e = new Error("已取消"); e.canceled = true; throw e;
+  }
+}
+function jstCancelTask(task) {
+  if (!task || task.canceled) return;
+  task.canceled = true;
+  jstTrace(task,"已请求取消");
+  task.controller.abort();
+  if (task.tabId != null) {
+    try { chrome.tabs.sendMessage(task.tabId, {type:"jst:cancel",runId:task.id}).catch(() => {}); } catch (_) {}
+    if (task.createdTab) { try { chrome.tabs.remove(task.tabId).catch(() => {}); } catch (_) {} }
+  }
+}
+async function jstTimed(task, timeoutMs, action) {
+  jstTick(task);
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  task?.controller.signal.addEventListener("abort", cancel, {once:true});
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      const error = new Error(`聚水潭请求超过 ${Math.round(timeoutMs/1000)} 秒仍未响应`);
+      error.timeout = true;
+      reject(error);
+    }, timeoutMs);
+  });
+  const canceled = new Promise((_, reject) => {
+    controller.signal.addEventListener("abort", () => {
+      if (task?.canceled) {
+        const error = new Error("已取消"); error.canceled = true; reject(error);
+      }
+    }, {once:true});
+  });
+  try {
+    const pending = Promise.resolve().then(() => action(controller.signal));
+    return await Promise.race([pending, timeout, canceled]);
+  } finally {
+    clearTimeout(timer);
+    task?.controller.signal.removeEventListener("abort", cancel);
+  }
+}
 
 /* done/total 可选：知道总页数时页面用它画确定进度条，不知道就转不确定动画 */
-function jstStep(text, done, total, rows) {
+function jstStep(text, done, total, rows, task) {
   try {
     const msg = { type: "jst:progress", text: text };
     if (done != null) msg.done = done;
     if (total != null) msg.total = total;
     if (rows != null) msg.rows = rows;
+    if (task) msg.runId = task.id;
     const p = chrome.runtime.sendMessage(msg);
     if (p && p.catch) p.catch(() => {});
   } catch (_) {}
 }
 
 /* 优先复用已打开的报表页，没有就后台开一个（用户看不到切页），用完关掉 */
-async function jstEnsureTab() {
+async function jstEnsureTab(task) {
   let tabs = [];
   try { tabs = await chrome.tabs.query({ url: "https://ss.erp321.com/*" }); } catch (_) {}
-  if (tabs && tabs.length) return { id: tabs[0].id, created: false };
+  if (tabs && tabs.length) {
+    jstTick(task);
+    if (task) task.tabId = tabs[0].id;
+    return { id: tabs[0].id, created: false };
+  }
 
-  jstStep("打开聚水潭利润报表页…");
+  jstStep("打开聚水潭利润报表页…", null, null, null, task);
   const t = await chrome.tabs.create({ url: JST_REPORT_URL, active: false });
+  if (task) { task.tabId = t.id; task.createdTab = true; }
   for (let i = 0; i < 60; i++) {
     await jstWait(500);
-    jstTick();
+    jstTick(task);
     let cur = null;
     try { cur = await chrome.tabs.get(t.id); } catch (_) { break; }
     if (cur && cur.status === "complete") break;
   }
   await jstWait(1500);   /* 再给页面的框架脚本和登录态一点时间 */
-  jstTick();
+  jstTick(task);
   return { id: t.id, created: true };
 }
 
 /* 老版本扩展升级后，已经开着的页面没有注入新的内容脚本，主动补一次 */
-async function jstEnsureScript(tabId) {
+async function jstEnsureScript(tabId, task) {
   try {
     if (chrome.scripting && chrome.scripting.executeScript) {
-      await chrome.scripting.executeScript({ target: { tabId: tabId }, files: ["jst.js"] });
+      const [version] = await chrome.scripting.executeScript({target:{tabId},func:() => window.__adledgerJst || ""});
+      if (version?.result !== "3.2") {
+        await chrome.scripting.executeScript({ target: { tabId: tabId }, files: ["jst.js"] });
+      }
     }
   } catch (_) {}
+  jstTick(task);
 }
 
-async function jstCall(tabId, path, data, page) {
+async function jstCall(tabId, path, data, page, task) {
   let last = null;
   for (let i = 0; i < 14; i++) {
-    jstTick();
+    jstTick(task);
     try {
-      const r = await chrome.tabs.sendMessage(tabId, { type: "jst:api", path: path, data: data, page: page });
+      const r = await jstTimed(task, 35000, () => chrome.tabs.sendMessage(tabId, { type: "jst:api", path: path, data: data, page: page, runId:task?.id }));
+      jstTick(task);
       if (r) return r;
-    } catch (e) { last = e; }
+    } catch (e) {
+      if (e.canceled || e.timeout) throw e;
+      last = e;
+    }
+    jstTick(task);
     await jstWait(500);
   }
   throw new Error("聚水潭页面没有响应" + (last ? "：" + last.message : "") + "，请打开该页面刷新后重试");
@@ -673,52 +787,65 @@ function jstPickList(data, flds) {
   return score ? best : null;
 }
 
-async function jstPull(tabId, cond) {
-  const page = { currentPage: 1, pageSize: 100 };
-  const first = await jstCall(tabId, "OrderSku/GetPFSkuV3List", { isAds: false, condition: cond }, page);
-  if (!first || !first.ok) throw new Error((first && first.msg) || "查询失败");
-  const d = (first.json && first.json.data) || {};
-  const heads = (d.fldHeads || []).filter((h) => h && h.fld && !h.noShow);
-  const flds = heads.map((h) => h.fld);
-  if (!flds.length) throw new Error("接口没有返回列定义");
-  const list = jstPickList(d, flds);
-  if (!list) throw new Error("接口没有返回明细数据");
-
-  const pg = (first.json && first.json.page) || {};
-  const pages = Math.min(Number(pg.pages) || 1, 200);
-  const count = Number(pg.count) || 0;
-  const rows = [heads.map((h) => String(h.title || h.fld).replace(/\s+/g, " ").trim())];
-  list.forEach((it) => rows.push(flds.map((f) => jstCell(it[f]))));
-
-  if (pages > 1) {
-    const got = () => Math.max(0, rows.length - 1);
-    jstStep("正在抓取 第 1/" + pages + " 页 · 已获取 " + got() + " 行", 1, pages, got());
-    let done = 1;
-    for (let p = 2; p <= pages; p += 3) {
-      jstTick();
-      const batch = [];
-      for (let q = p; q < Math.min(p + 3, pages + 1); q++) {
-        batch.push(
-          jstCall(tabId, "OrderSku/GetPFSkuV3List", { isAds: false, condition: cond }, { currentPage: q, pageSize: 100 })
-            .then((r) => {
-              const dd = (r && r.ok && r.json && r.json.data) || {};
-              const ll = jstPickList(dd, flds) || [];
-              ll.forEach((it) => rows.push(flds.map((f) => jstCell(it[f]))));
-              done++;
-            })
-            .catch(() => {})
-        );
+async function jstPull(tabId, cond, expectedCount, task) {
+  let count, pages, heads, flds;
+  const pageSize = 100;
+  jstTrace(task,"分页读取开始",{pageSize});
+  async function readPage(n) {
+    for (let attempt = 1; ; attempt++) {
+      jstTick(task);
+      const pageStarted = performance.now();
+      try {
+        const r = await jstCall(tabId, "OrderSku/GetPFSkuV3List", {isAds:false, condition:cond}, {currentPage:n, pageSize}, task);
+        jstTick(task);
+        if (!r?.ok) throw new Error(r?.msg || "查询失败");
+        const d = r.json?.data || {}, pg = r.json?.page || {};
+        if (n === 1) {
+          count = Number(pg.count ?? expectedCount);
+          pages = Number(pg.pages ?? Math.ceil(count/pageSize));
+          if (!Number.isSafeInteger(count) || count <= 0 || pages !== Math.ceil(count/pageSize) ||
+              (expectedCount != null && count !== Number(expectedCount))) throw new Error("报表总行数或总页数不一致");
+          heads = (d.fldHeads || []).filter(h => h?.fld && !h.noShow);
+          flds = heads.map(h => h.fld);
+          if (!flds.length) throw new Error("缺少列定义");
+        }
+        if ((pg.currentPage != null && Number(pg.currentPage) !== n) || (pg.count != null && Number(pg.count) !== count) ||
+            (pg.pages != null && Number(pg.pages) !== pages)) throw new Error("页码或总数已变化");
+        const list = jstPickList(d,flds) || [];
+        const size = Math.min(pageSize, count - (n-1)*pageSize);
+        if (size !== list.length) throw new Error(`应有 ${size} 行，实际 ${list.length} 行`);
+        const rows = list.map(it => flds.map(f => jstCell(it[f])));
+        jstTrace(task,"分页读取完成",{page:n,rows:rows.length,attempts:attempt,requestElapsedMs:Math.round(performance.now()-pageStarted)});
+        return rows;
+      } catch (error) {
+        if (error.canceled || error.timeout) throw error;
+        if (attempt >= 3) {
+          jstTrace(task,"分页读取失败",{page:n,attempts:attempt,requestElapsedMs:Math.round(performance.now()-pageStarted),error:jstErrorDetail(error)});
+          throw Object.assign(new Error(`第 ${n} 页校验失败：${error.message}。当前报表已保留`),{incomplete:true});
+        }
+        await jstWait(attempt*200);
       }
-      await Promise.all(batch);
-      jstTick();
-      const cur = Math.min(done, pages);
-      jstStep("正在抓取 第 " + cur + "/" + pages + " 页 · 已获取 " + got() + " 行", cur, pages, got());
     }
   }
+  const first = await readPage(1);
+  const rows = [heads.map(h => String(h.title || h.fld).replace(/\s+/g," ").trim()), ...first];
+  for (let n = 2; n <= pages; n += 3) {
+    const numbers = Array.from({length:Math.min(3,pages-n+1)},(_,i)=>n+i);
+    jstTrace(task,"分页批次开始",{firstPage:n,lastPage:numbers.at(-1),rowsCollected:rows.length-1});
+    const batch = await Promise.allSettled(numbers.map(readPage));
+    jstTick(task);
+    for (const page of batch) {
+      if (page.status === "rejected") throw page.reason;
+      rows.push(...page.value);
+    }
+    jstStep(`已取 ${rows.length-1} / ${count} 行`,numbers.at(-1),pages,rows.length-1,task);
+    jstTrace(task,"分页批次完成",{firstPage:n,lastPage:numbers.at(-1),rowsCollected:rows.length-1});
+  }
+  if (rows.length-1 !== count) throw Object.assign(new Error("报表行数未对齐，当前报表已保留"),{incomplete:true});
 
   /* 表头可能重复（同名指标多次出现），加序号区分，避免导入时列对不上 */
-  const seen = {};
-  for (let i = 1; i < rows[0].length; i++) {
+  const seen = Object.create(null);
+  for (let i = 0; i < rows[0].length; i++) {
     const h = rows[0][i] || ("列" + (i + 1));
     seen[h] = (seen[h] || 0) + 1;
     if (seen[h] > 1) rows[0][i] = h + "_" + seen[h];
@@ -734,10 +861,10 @@ function jstNormUrl(u) {
   return s;
 }
 
-/* 导出地址拿到后要真正取回文件。两条通道并联尝试：
- *   ① 页面通道（jst.js）：同站请求，Lax Cookie 天然带上，是主路径
- *   ② 后台通道：Service Worker 有 host_permissions 不受 CORS 限制，但跨站可能丢 Cookie
- * 两边的失败原因都记下来，一起报给用户，免得反复盲试。
+/* 导出地址拿到后要真正取回文件。
+ *   ① 后台通道优先：请求带站点凭据，避免页面通道逐轮等待重试。
+ *   ② 页面通道作为备用：部分账号或浏览器环境可能只允许页面请求。
+ * 两边的失败原因都记下来，方便定位异常账号或接口行为。
  */
 function jstU8FromB64(b64) {
   const bin = atob(b64);
@@ -746,14 +873,21 @@ function jstU8FromB64(b64) {
   return u8;
 }
 
-async function jstGrabFilePage(tabId, url) {
+async function jstGrabFilePage(tabId, url, task) {
+  const started = performance.now();
   try {
-    const r = await chrome.tabs.sendMessage(tabId, { type: "jst:file", url: url });
+    const r = await jstTimed(task, 125000, () => chrome.tabs.sendMessage(tabId, { type: "jst:file", url: url, runId:task?.id }));
+    jstTick(task);
     if (r && r.ok && r.b64) {
-      return { ok: true, u8: jstU8FromB64(r.b64), kind: r.kind, via: "page" };
+      const result = { ok: true, u8: jstU8FromB64(r.b64), kind: r.kind, via: "page" };
+      jstTrace(task,"页面取回导出文件完成",{elapsedMs:Math.round(performance.now()-started),kind:result.kind,bytes:result.u8.length});
+      return result;
     }
-    return { ok: false, msg: (r && r.msg) || "页面没有拿到文件" };
+    const msg=(r && r.msg) || "页面没有拿到文件";
+    jstTrace(task,"页面取回导出文件失败",{elapsedMs:Math.round(performance.now()-started),error:jstErrorDetail(msg)});
+    return { ok: false, msg };
   } catch (e) {
+    jstTrace(task,"页面取回导出文件失败",{elapsedMs:Math.round(performance.now()-started),error:jstErrorDetail(e)});
     return { ok: false, msg: "页面没有响应：" + ((e && e.message) || e) };
   }
 }
@@ -785,33 +919,47 @@ function jstByteHead(u8) {
   return hex + (txt ? " / " + txt.slice(0, 80) : "");
 }
 
-async function jstGrabFileBg(url) {
+async function jstGrabFileBg(url, task) {
   let last = null;
+  const started = performance.now();
   for (let i = 0; i < 4; i++) {
-    jstTick();
+    jstTick(task);
     if (i) await jstWait(1200 * i);
     try {
-      const resp = await fetch(url, { credentials: "include", cache: "no-store" });
+      const result = await jstTimed(task, 30000, async signal => {
+        const resp = await fetch(url, { credentials: "include", cache: "no-store", signal });
+        return {resp, u8:new Uint8Array(await resp.arrayBuffer())};
+      });
+      const resp=result.resp, u8=result.u8;
+      jstTick(task);
       const ct = (resp.headers.get("content-type") || "").split(";")[0];
-      const u8 = new Uint8Array(await resp.arrayBuffer());
       if (!u8.length) { last = "HTTP " + resp.status + " 内容为空（0 字节）"; continue; }
       const sn = jstSniff(u8);
-      if (sn) return { ok: true, u8: sn.at ? u8.subarray(sn.at) : u8, kind: sn.kind, via: "bg" };
+      if (sn) {
+        const result={ ok: true, u8: sn.at ? u8.subarray(sn.at) : u8, kind: sn.kind, via: "bg" };
+        jstTrace(task,"后台取回导出文件完成",{attempts:i+1,elapsedMs:Math.round(performance.now()-started),kind:result.kind,bytes:result.u8.length});
+        return result;
+      }
       last = (resp.ok ? "" : "HTTP " + resp.status + " ") + (ct || "无 type") + "，前 48 字节 " + jstByteHead(u8);
+      jstTrace(task,"后台取回导出文件未就绪",{attempt:i+1,httpStatus:resp.status,bytes:u8.length,contentType:ct});
     } catch (e) {
       last = "请求失败：" + ((e && e.message) || e);
+      jstTrace(task,"后台取回导出文件请求失败",{attempt:i+1,error:jstErrorDetail(e)});
     }
   }
+  jstTrace(task,"后台取回导出文件结束",{attempts:4,elapsedMs:Math.round(performance.now()-started)});
   return { ok: false, msg: last || "后台没有拿到文件" };
 }
 
-async function jstGrabFile(tabId, url) {
-  const a = await jstGrabFilePage(tabId, url);
-  if (a.ok) return a;
-  jstStep("改用后台通道重试…");
-  const b = await jstGrabFileBg(url);
-  if (b.ok) return b;
-  return { ok: false, msg: "下载失败（页面通道：" + a.msg + "；后台通道：" + b.msg + "）" };
+async function jstGrabFile(tabId, url, task) {
+  const bg = await jstGrabFileBg(url, task);
+  if (bg.ok) return bg;
+  jstTick(task);
+  jstTrace(task,"后台下载失败，改走页面通道",{error:jstErrorDetail(bg.msg)});
+  jstStep("后台通道未取回文件，改用页面通道…", null, null, null, task);
+  const page = await jstGrabFilePage(tabId, url, task);
+  if (page.ok) return page;
+  return { ok: false, msg: "下载失败（后台通道：" + bg.msg + "；页面通道：" + page.msg + "）" };
 }
 
 async function jstShops() {
@@ -830,21 +978,29 @@ async function jstShops() {
   }
 }
 
-async function jstRun(cond) {
+async function jstRun(cond, task) {
   if (!cond || !Array.isArray(cond.shop) || !cond.shop.length) throw new Error("没有选择店铺");
   const stopAlive = jstKeepAlive();
-  const got = await jstEnsureTab();
+  let got;
   try {
-    await jstEnsureScript(got.id);
-    jstTick();
+    jstTrace(task,"准备聚水潭标签页");
+    got = await jstEnsureTab(task);
+    jstTrace(task,got.created?"新建后台标签页完成":"复用已打开标签页完成",{createdTab:got.created});
+    const scriptStarted=performance.now();
+    await jstEnsureScript(got.id, task);
+    jstTrace(task,"页面脚本就绪",{elapsedMs:Math.round(performance.now()-scriptStarted)});
+    jstTick(task);
 
-    jstStep("查询本次数据量…");
-    const q = await jstCall(got.id, "OrderSku/GetPFSkuV3List", { isAds: false, condition: cond });
+    jstStep("查询本次数据量…", null, null, null, task);
+    const queryStarted=performance.now();
+    const q = await jstCall(got.id, "OrderSku/GetPFSkuV3List", { isAds: false, condition: cond }, undefined, task);
+    jstTick(task);
     if (!q.ok) throw new Error(q.msg || "查询失败");
     const count = (q.json && q.json.page && q.json.page.count) || 0;
+    jstTrace(task,"报表行数查询完成",{elapsedMs:Math.round(performance.now()-queryStarted),rows:Number(count)||0});
     if (!count) throw new Error("这个条件下没有数据" + (cond.dateFld === "send_date" ? "（当前按发货时间统计，还没发货的订单不计入，可换更长的区间或改回支付时间）" : "") + "，换个时间范围或店铺试试");
 
-    jstStep("已查到 " + count + " 行，正在生成导出文件…");
+    jstStep("已查到 " + count + " 行，正在生成导出文件…", null, null, null, task);
     const ec = Object.assign({}, cond, {
       isExport: true,
       showCsgTypes: ["last"],
@@ -854,33 +1010,46 @@ async function jstRun(cond) {
       isShowProption: true,
       isShowNoFeeCsg: false
     });
+    const exportStarted=performance.now();
     const ex = await jstCall(got.id, "AdaptiveExport/ExprotPfSkuV3PfNew", {
       exportCondition: JSON.stringify({ isAds: false, condition: ec }),
       lineCount: count
-    });
+    }, undefined, task);
+    jstTick(task);
     if (!ex.ok) throw new Error(ex.msg || "导出失败");
     const rawUrl = ex.json && ex.json.data && ex.json.data.url;
     if (!rawUrl) throw new Error("接口没有返回下载地址" + (ex.json && ex.json.msg ? "：" + ex.json.msg : ""));
+    jstTrace(task,"服务端导出请求已返回地址",{elapsedMs:Math.round(performance.now()-exportStarted)});
     const url = jstNormUrl(rawUrl);
 
-    jstStep("等待服务端生成文件…");
-    const got2 = await jstGrabFile(got.id, url);
-    jstTick();
+    jstStep("从后台读取导出文件…", null, null, null, task);
+    jstTrace(task,"开始后台取回导出文件");
+    const got2 = await jstGrabFile(got.id, url, task);
+    jstTick(task);
     if (!got2.ok) {
       /* 文件取不回来就换一条路：直接分页查数据自己拼表，完全不依赖文件 */
-      jstStep("文件取不回来，改为直接读取数据…");
+      jstStep("文件取不回来，改为直接读取数据…", null, null, null, task);
       try {
-        const pulled = await jstPull(got.id, cond);
+        jstTrace(task,"导出文件不可用，切换分页取数");
+        const pulled = await jstPull(got.id, cond, count, task);
+        jstTick(task);
         const dd = new Date();
         const p2 = (n) => (n < 10 ? "0" : "") + n;
         const nm = "利润报表-" + dd.getFullYear() + p2(dd.getMonth() + 1) + p2(dd.getDate()) + "-" + p2(dd.getHours()) + p2(dd.getMinutes()) + ".csv";
-        await chrome.storage.local.set({ [JST_TMP]: { name: nm, rows: pulled.rows, count: pulled.count, at: Date.now(), kind: "rows" } });
-        return { ok: true, count: pulled.count, name: nm, size: 0, via: "pull", rows: true, note: got2.msg };
+        jstTick(task);
+        await chrome.storage.local.set({ [task.tempKey]: { name: nm, rows: pulled.rows, count: pulled.count, at: Date.now(), kind: "rows", runId:task.id } });
+        task.staged = true;
+        jstTrace(task,"分页数据已暂存",{method:"paged_rows",rows:pulled.count,pages:pulled.pages});
+        jstTick(task);
+        return { ok: true, count: pulled.count, name: nm, size: 0, via: "pull", rows: true, note: got2.msg, runId:task.id };
       } catch (e2) {
+        if (e2.incomplete || e2.canceled) throw e2;
         /* 两条路都断了：让浏览器自己下，文件落到下载目录，看板那边的下载监听会提示读取 */
         let kicked = false;
         try {
-          const k = await chrome.tabs.sendMessage(got.id, { type: "jst:kick", url: url });
+          jstTick(task);
+          jstTrace(task,"启用浏览器下载兜底");
+          const k = await jstTimed(task, 5000, () => chrome.tabs.sendMessage(got.id, { type: "jst:kick", url: url, runId:task.id }));
           kicked = !!(k && k.ok);
         } catch (_) {}
         const err = new Error(got2.msg + "；直接取数也失败：" + ((e2 && e2.message) || e2) + (kicked ? "。已改用浏览器下载，文件在下载目录，稍后点提示条读取" : ""));
@@ -894,11 +1063,15 @@ async function jstRun(cond) {
     const pad = (n) => (n < 10 ? "0" : "") + n;
     const ext = got2.kind === "csv" ? ".csv" : got2.kind === "xls" ? ".xls" : ".xlsx";
     const name = "利润报表-" + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "-" + pad(d.getHours()) + pad(d.getMinutes()) + ext;
-    await chrome.storage.local.set({ [JST_TMP]: { name: name, b64: jstB64(u8), count: count, at: Date.now() } });
-    return { ok: true, count: count, name: name, size: u8.length, url: url, via: got2.via };
+    jstTick(task);
+    await chrome.storage.local.set({ [task.tempKey]: { name: name, b64: jstB64(u8), count: count, at: Date.now(), runId:task.id } });
+    task.staged = true;
+    jstTrace(task,"导出文件已暂存",{method:"export_file",rows:count,bytes:u8.length,via:got2.via,kind:got2.kind});
+    jstTick(task);
+    return { ok: true, count: count, name: name, size: u8.length, url: url, via: got2.via, runId:task.id };
   } finally {
     stopAlive();
-    if (got.created) { try { await chrome.tabs.remove(got.id); } catch (_) {} }
+    if (got?.created) { try { await chrome.tabs.remove(got.id); } catch (_) {} }
   }
 }
 
@@ -1136,7 +1309,7 @@ async function bridgeFetch(cfg, path, opt) {
 let tableWrites = Promise.resolve();
 function keepBrowserTable(record) {
   const write = tableWrites.then(async () => {
-    const meta = record && { v: record.v, name: record.name, at: record.at, rows: record.rows, cols: record.cols, size: record.size };
+    const meta = record && { v: record.v, name: record.name, at: record.at, rows: record.rows, cols: record.cols, size: record.size, basis:record.basis };
     let fallback = false;
     try {
       const db = await new Promise((resolve, reject) => {
@@ -1387,22 +1560,38 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (type === "jst:run") {
     return reply(async () => {
-      /* 上一次还没退出（比如刚点过取消）就先让它收尾，避免两轮抓取同时写同一份临时文件。
-       * 收尾期间不要清取消位，否则旧的一轮会以为自己没被取消。 */
-      for (let i = 0; i < 40 && jstRunning; i++) { jstAbort = true; await jstWait(50); }
-      if (jstRunning) throw new Error("上一次抓取还没退出，请刷新页面后重试");
-      jstAbort = false;
-      jstRunning = true;
-      try { return await jstRun(msg.condition); }
-      finally { jstRunning = false; }
+      jstCancelTask(jstActiveTask);
+      const id = String(msg.runId || crypto.randomUUID());
+      const task = {id,canceled:false,controller:new AbortController(),tempKey:JST_TMP+":"+encodeURIComponent(id),tabId:null,createdTab:false,staged:false,
+        startedAt:Date.now(),startedClock:performance.now(),diagnostic:{schema:1,runId:id,extensionVersion:chrome.runtime.getManifest().version,startedAt:Date.now(),events:[]}};
+      jstActiveTask = task;
+      jstTrace(task,"抓取任务开始",{shopCount:Array.isArray(msg.condition?.shop)?msg.condition.shop.length:0,dateField:msg.condition?.dateFld||""});
+      try {
+        const result=await jstRun(msg.condition,task);
+        jstTrace(task,"后台抓取任务结束",{outcome:"staged",rows:Number(result.count)||0,method:result.via||"",fileKind:result.rows?"rows":String(result.name||"").split(".").at(-1)});
+        return result;
+      } catch(error) {
+        jstTrace(task,"后台抓取任务失败",{outcome:error.canceled?"cancelled":"failed",error:jstErrorDetail(error)});
+        throw error;
+      }
+      finally {
+        if (jstActiveTask === task) jstActiveTask = null;
+        if (task.canceled && task.staged) await chrome.storage.local.remove(task.tempKey).catch(() => {});
+        jstTrace(task,"后台任务收尾",{canceled:task.canceled,temporaryDataStaged:task.staged});
+        await jstPersistDiagnostic(task).catch(() => {});
+      }
     }, sendResponse);
   }
 
   /* 页面点「取消」：置位后，抓取流程会在下一个可中断点抛错退出、关掉临时标签页 */
   if (type === "jst:abort") {
-    jstAbort = true;
+    if (!msg.runId || jstActiveTask?.id === String(msg.runId)) jstCancelTask(jstActiveTask);
     sendResponse({ ok: true });
     return false;
+  }
+
+  if (type === "jst:result") {
+    return reply(async () => jstFinishDiagnostic(String(msg.runId||""),msg.result||{}),sendResponse);
   }
 
   /* ---------------- AI 接口消息 ---------------- */

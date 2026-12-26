@@ -18,38 +18,45 @@
     try { window.dispatchEvent(new CustomEvent("st:flushed")); } catch (_) {}
   }
 
+  async function drain() {
+    while (Object.keys(dirty).length || Object.keys(removed).length) {
+      const batch = dirty, deletes = removed;
+      dirty = Object.create(null);
+      removed = Object.create(null);
+      try {
+        if (useChrome) {
+          if (Object.keys(batch).length) await chrome.storage.local.set(batch);
+          if (Object.keys(deletes).length) await chrome.storage.local.remove(Object.keys(deletes));
+        } else {
+          for (const k in batch) localStorage.setItem(k, batch[k]);
+          for (const k in deletes) localStorage.removeItem(k);
+        }
+      } catch (error) {
+        for (const k in batch) if (!(k in dirty) && !(k in removed)) dirty[k] = batch[k];
+        for (const k in deletes) if (!(k in dirty) && !(k in removed)) removed[k] = 1;
+        throw error;
+      }
+    }
+    emit();
+  }
+
   function flush() {
     if (flushing) return flushing;
     if (timer) { clearTimeout(timer); timer = null; }
-    var setObj = {}, delKeys = [];
-    for (var k in dirty) setObj[k] = dirty[k];
-    for (var d in removed) delKeys.push(d);
-    dirty = Object.create(null);
-    removed = Object.create(null);
-    if (!Object.keys(setObj).length && !delKeys.length) return Promise.resolve();
-
-    if (!useChrome) {
-      try {
-        for (var i = 0; i < delKeys.length; i++) localStorage.removeItem(delKeys[i]);
-        for (var j in setObj) localStorage.setItem(j, setObj[j]);
-      } catch (e) { console.warn("[ST] 本地存储写入失败", e); }
-      emit();
-      return Promise.resolve();
-    }
-
-    var p = Promise.resolve();
-    if (Object.keys(setObj).length) p = p.then(function () { return chrome.storage.local.set(setObj); });
-    if (delKeys.length) p = p.then(function () { return chrome.storage.local.remove(delKeys); });
-    flushing = p
-      .catch(function (e) { console.warn("[ST] chrome.storage 写入失败", e); })
-      .then(function () { flushing = null; emit(); });
+    if (!Object.keys(dirty).length && !Object.keys(removed).length) return Promise.resolve();
+    flushing = Promise.resolve().then(drain).finally(function () { flushing = null; });
     return flushing;
   }
 
   function schedule() {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(function () { timer = null; flush(); }, 120);
+    timer = setTimeout(function () { timer = null; flush().catch(function (error) {
+      console.warn("[ST] 写入失败，已保留待重试的修改", error);
+      window.dispatchEvent(new CustomEvent("st:error", { detail: error }));
+    }); }, 120);
   }
+
+  window.addEventListener("pagehide", () => flush().catch(() => {}));
 
   window.ST = {
     backend: useChrome ? "chrome" : "local",
