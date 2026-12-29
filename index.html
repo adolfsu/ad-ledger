@@ -1004,7 +1004,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-29 · 拼多多日历选日与自动刷新报表读取">v3.18.0</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-29 · 修复推广页店名识别及切店复核">v3.18.1</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
     <button type="button" class="vtab" data-view="promo" role="tab" aria-selected="false">总预览</button>
@@ -7274,7 +7274,7 @@ function startPromo() {
                   btn("scan", "检查最新报表") + btn("daily","切换每日 9 点检查") +
                   btn("push", "发送逐日摘要至本机 Agent"),
               ) +
-              "<small>先选登记平台并连接唯一登录页（实验功能，需页面单独一行显示“店铺ID：编号”）。看板打开时监听推广下载。自动导入仅限带平台、店铺ID、日期和显式单位的新日期文件。重叠需预览。请使用独立目录。</small>"
+              "<small>先选登记平台并连接唯一登录页。若页面只显示店名，在适配助手标记完整店名并保存。看板打开时监听推广下载。自动导入仅限带平台、店铺ID、日期和显式单位的新日期文件。重叠需预览。请使用独立目录。</small>"
             : "单文件版请手动导入。") +
           line(
             btn("backup", "导出推广备份") +
@@ -7407,6 +7407,18 @@ function startPromo() {
       "已生效 " + rows.length + " 行 · " + b.from + " 至 " + b.to,
     );
   }
+  function resolvePromoShop(site,identity){
+    const shops=state.shops.filter(s=>s.platform===site);
+    const byId=shops.find(s=>s.id===identity.id);
+    if(!identity.name)return byId;
+    const matches=shops.filter(s=>s.name.trim()===identity.name.trim());
+    if(identity.id){
+      check(!matches.length||matches.includes(byId),'页面店名和编号指向不同店铺，已停止');
+      return byId;
+    }
+    check(matches.length<=1,'同平台有重名店铺，请显示店铺编号再同步');
+    return matches[0];
+  }
   async function preview(file, auto = false) {
     if(auto)check(!draft,"已有暂存报表，请先确认或取消");
     draft = null;
@@ -7426,6 +7438,7 @@ function startPromo() {
       shop = found;
       const verified=await chrome.runtime.sendMessage({type:"promo:verify",platform:found.platform,shop:found.id});
       check(verified?.ok,verified?.msg||"未核实当前登录店铺");
+      check(resolvePromoShop(found.platform,verified)===found,"当前店铺与下载报表不一致");
     }
     const b = P.batch(
       shop,
@@ -7531,8 +7544,15 @@ function startPromo() {
       check(await chrome.permissions.request({origins:[url.origin+"/*"]}),"站点未授权");
       const res=await chrome.runtime.sendMessage({type:"promo:register",url:url.origin,platform:site});
       check(res?.ok,res?.msg||"页面未接通");
-      const found=state.shops.find(s=>s.platform===site&&s.id===res.id);
+      const found=resolvePromoShop(site,res);
       if(found){check(!store||store===found.key,"登录店铺与选择不一致");go("import",found);$("prNotice").textContent="已识别 "+found.name;return}
+      if(!res.id){
+        $("prName").value=res.name;
+        $("prId").value="";
+        $("prId").focus();
+        $("prNotice").textContent="已读取店名，请填写对应平台店铺 ID 并核实 ERP 绑定";
+        return;
+      }
       $("prId").value=res.id;
       $("prName").focus();
       $("prNotice").textContent="新店铺 · 已填入 ID，请补齐登记信息并确认绑定";
@@ -7576,6 +7596,7 @@ function startPromo() {
         if(Object.values(sites).includes(shop.platform)){
           const result=await chrome.runtime.sendMessage({type:"promo:verify",platform:shop.platform,shop:shop.id});
           check(result?.ok,result?.msg||"请核实当前店铺");
+          check(resolvePromoShop(shop.platform,result)===shop,"当前店铺与暂存报表不一致");
         }
       }
       return commit();
@@ -7744,7 +7765,7 @@ function startPromo() {
           if(busy||draft){respond({ok:false,msg:"请先完成看板中的导入"});return}
           run(async()=>{
             try{
-              const shop=state.shops.find(x=>x.platform===m.platform&&x.id===m.id);
+              const shop=resolvePromoShop(m.platform,m);
               check(shop,"请先在看板绑定该店铺");
               check((!store||store===shop.key)&&(!platform||platform===m.platform),"登录店铺与筛选不符");
               const b=P.batch(shop,m.rows,"","页面可见表格",false);

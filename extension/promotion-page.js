@@ -7,15 +7,33 @@
   button.style.cssText =
     "position:fixed;bottom:28px;right:24px;z-index:2147483647;padding:12px 18px;border:none;border-radius:12px;background:#125ab5;color:white;font:600 14px system-ui;cursor:pointer";
   document.body.append(button);
-  function identity() {
+  async function identity() {
+    const {promoSites}=await chrome.storage.local.get('promoSites');
+    const platform=promoSites?.[location.origin];
+    if(!platform)throw Error('请先在看板连接推广页');
+    const key='guide:'+platform;
+    const guide=(await chrome.storage.local.get(key))[key];
     const text = document.body.innerText;
     if (/请完成验证|请登录|登录失效|登录已过期|验证码|安全验证|访问受限|操作频繁/.test(text))
       throw Error("登录或验证异常，已停止");
     const ids = new Set(
-      [...text.matchAll(/(?:^|\n)\s*店铺\s*ID\s*[:：]\s*([^\s]+)\s*(?=\n|$)/gi)].map((m) => m[1]),
+      [...text.matchAll(/(?:^|[\s（(])店铺\s*(?:ID|编号)\s*[:：]\s*([a-z0-9_-]+)(?=$|[\s）),，|])/gi)].map((m) => m[1]),
     );
-    if (ids.size !== 1) throw Error("无法唯一识别店铺 ID，请手动导入");
-    return [...ids][0];
+    if(ids.size>1)throw Error('发现多个店铺编号，请收起切店列表后同步');
+    const names=new Set([...text.matchAll(/(?:^|\n)[ \t]*(?:当前店铺|店铺名称|店铺名)[ \t]*[:：][ \t]*([^\n]+)/g)].map(m=>m[1].trim()));
+    const mark=guide?.origin===location.origin && guide.steps?.findLast(step=>step.role==='店铺标识'&&step.method==='手动定位');
+    if(mark?.selector){
+      const nodes=document.querySelectorAll(mark.selector);
+      const el=nodes[0];
+      if(nodes.length===1 && el.getClientRects().length && !el.closest('table,form,input,textarea,[contenteditable=true]')){
+        const lines=el.innerText.trim().split(/\r?\n/).filter(Boolean);
+        if(lines.length===1 && !/店铺\s*(ID|编号)/i.test(lines[0]))names.add(lines[0].replace(/^(当前店铺|店铺名称|店铺名)\s*[:：]\s*/,''));
+      }
+    }
+    if(names.size>1)throw Error('店名冲突，请收起切店列表并核实标记');
+    const name=[...names][0]||'',id=[...ids][0]||'';
+    if(!id&&(!name||name.length>100||/…|\.\.\.|\*\*/.test(name)))throw Error('请在适配助手标记完整店名文字并保存，再同步');
+    return {id,name};
   }
   function calendarDate() {
     const dates = new Set();
@@ -91,27 +109,24 @@
   }
   chrome.runtime.onMessage.addListener((msg, sender, respond) => {
     if (msg.type !== "promo:identify") return;
-    try {
-      respond({ id: identity() });
-    } catch (e) {
-      respond({ error: e.message });
-    }
+    identity().then(respond,e=>respond({error:e.message}));
+    return true;
   });
   button.onclick = async () => {
     button.disabled = true;
     button.textContent = "同步中…";
     try {
-      const id = identity();
+      const current = await identity();
       const { promoSites } = await chrome.storage.local.get("promoSites");
       const pdd = promoSites?.[location.origin] === "pdd";
       const rows = pdd ? readPdd() : readTable();
       if (pdd) {
         button.textContent = "核对刷新后的表格…";
         await new Promise((resolve) => setTimeout(resolve, 1500));
-        if (identity() !== id || JSON.stringify(rows) !== JSON.stringify(readPdd()))
+        if (JSON.stringify(await identity()) !== JSON.stringify(current) || JSON.stringify(rows) !== JSON.stringify(readPdd()))
           throw Error("日期、店铺或表格仍在变化，请刷新完成后再同步");
       }
-      const result = await chrome.runtime.sendMessage({ type: "promo:visible", id, rows });
+      const result = await chrome.runtime.sendMessage({ type: "promo:visible", current, rows });
       button.textContent = result?.ok
         ? "已同步 " + new Date().toTimeString().slice(0, 5)
         : result?.msg || "请打开看板核对";

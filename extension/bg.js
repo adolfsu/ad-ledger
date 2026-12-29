@@ -1745,8 +1745,8 @@ async function registerPromoPage(url, platform) {
   await sset({promoSites:{...sites,[origin]:platform}});
   await chrome.scripting.executeScript({target:{tabId:tabs[0].id},files:['promotion-page.js']});
   const result=await chrome.tabs.sendMessage(tabs[0].id,{type:'promo:identify'});
-  if(!result?.id)throw Error(result?.error||'无法识别店铺');
-  return {ok:true,id:result.id};
+  if(!result?.id&&!result?.name)throw Error(result?.error||'无法识别店铺');
+  return {ok:true,...result};
 }
 async function promoIdentity(platform,shop,origin){
   const sites=await sget('promoSites')||{};
@@ -1755,8 +1755,9 @@ async function promoIdentity(platform,shop,origin){
   const tabs=await chrome.tabs.query({url:urls.map(site=>site+'/*')});
   if(tabs.length!==1)throw Error('请保留唯一已登记的推广页面');
   const result=await chrome.tabs.sendMessage(tabs[0].id,{type:'promo:identify'});
-  if(!result?.id||result.id!==shop)throw Error(result?.error||'当前登录店铺与报表不一致');
-  return {ok:true};
+  if(!result?.id&&!result?.name)throw Error(result?.error||'当前店铺不可识别');
+  if(shop&&result.id&&result.id!==shop)throw Error('当前登录店铺与报表不一致');
+  return {ok:true,...result};
 }
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
   if(sender.url?.split(/[?#]/)[0]===chrome.runtime.getURL('app.html')){
@@ -1768,8 +1769,9 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
       const origin=new URL(sender.url).origin;
       const platform=(await sget('promoSites'))?.[origin];
       if(!platform)throw Error('未登记的来源');
-      await promoIdentity(platform,msg.id,origin);
-      return chrome.runtime.sendMessage({type:'promo:table',platform,id:msg.id,rows:msg.rows});
+      const verified=await promoIdentity(platform,msg.current?.id,origin);
+      if(verified.id!==msg.current?.id||verified.name!==msg.current?.name)throw Error('店铺已切换，请重新同步');
+      return chrome.runtime.sendMessage({type:'promo:table',platform,id:verified.id,name:verified.name,rows:msg.rows});
     },respond);
   }
 });
