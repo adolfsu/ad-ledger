@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.15.3
+ *  版本：3.16.0
  */
 "use strict";
 
@@ -2535,6 +2535,7 @@ function renderV(){
   const f=vTop();
   const rows=vRows();
   const adjId=vAdjId();
+  window.__promo?.drawer(rows,adjId);
   const recs=(adjId&&window.__rec)?window.__rec.list(adjId):[];
 
   /* 面包屑 */
@@ -5057,12 +5058,14 @@ el("lgFile").addEventListener("change",e=>{
 const __switchView=switchView;
 switchView=function(v){
   const aw=el("aiWrap");
-  if(v==="ai"){
+  el("promo").classList.toggle("hidden",v!=="promo");
+  if(v==="promo" && !el("prSite")) window.__promo?.draw();
+  if(v==="ai"||v==="promo"){
     viewMode=v;
     paintTopbarMode(v);
     paintViewTabs(v);
     ["statsBar","tableWrap","pager","sumWrap","dateCtrl","dateSumTableWrap","ledgerWrap"].forEach(id=>{ const n=el(id); if(n) n.classList.add("hidden"); });
-    if(aw) aw.classList.remove("hidden");
+    if(aw) aw.classList.toggle("hidden",v!=="ai");
     try{ window.dispatchEvent(new CustomEvent("board:view",{detail:{view:v}})); }catch(_){}
     return;
   }
@@ -5222,6 +5225,1228 @@ updateSortInfo();
   /* 没有任何数据时（也没内嵌样例）不显示分页条，避免空表格下面挂一排翻页按钮 */
   if(!ROWS.length){ const p=$("pager"); if(p) p.style.display="none"; }
 })();
+function promoEngine() {
+  const adapters = {
+    pdd: {
+      label: "拼多多推广",
+      names: ["拼多多", "拼多多推广", "pdd"],
+      id: ["商品编号"],
+      cost: ["推广花费", "总花费"],
+      gmv: ["交易额", "总成交金额"],
+    },
+    dy: {
+      label: "抖店 · 千川",
+      names: ["千川", "巨量千川", "抖店", "抖音", "dy"],
+      id: ["抖音商品ID"],
+      cost: ["总消耗", "整体消耗"],
+      gmv: ["整体支付GMV", "支付GMV", "直接成交金额"],
+    },
+    tb: {
+      label: "淘宝 · 万相台",
+      names: ["万相台", "淘宝", "淘宝万相台", "tb"],
+      id: ["宝贝ID"],
+      cost: ["消耗金额"],
+      gmv: ["总成交金额"],
+    },
+  };
+  const fields = {
+    date: ["日期", "统计日期", "时间", "date"],
+    id: ["商品ID", "商品id", "goods_id", "productId"],
+    title: ["商品名称", "商品标题", "标题", "title"],
+    sku: ["SKU编码", "SKU ID", "sku"],
+    plan: ["计划ID", "计划id", "广告计划ID", "planId"],
+    platform: ["平台", "platform"],
+    shop: ["店铺ID", "店铺id", "shopId"],
+    shopName: ["店铺名称", "店铺名"],
+    account: ["账号标识"],
+    cost: ["消耗", "花费", "推广费", "spend"],
+    gmv: ["归因成交额", "成交额", "成交金额", "gmv"],
+    orders: ["成交笔数", "成交订单数", "订单数", "支付订单数", "orders"],
+    views: ["展现", "展现量", "曝光量", "曝光", "impressions"],
+    clicks: ["点击", "点击量", "点击次数", "clicks"],
+    ctr: ["点击率", "ctr"],
+    cpc: ["点击单价", "平均点击花费", "平均点击单价", "cpc"],
+    cvr: ["转化率", "点击转化率", "成交转化率", "cvr"],
+    favorites: ["收藏", "收藏量", "收藏数", "收藏次数"],
+    cart: ["加购", "加购量", "加购数", "加购次数"],
+  };
+  const key = (...parts) => JSON.stringify(parts);
+  function check(ok, msg) {
+    if (!ok) throw Error(msg);
+  }
+  const text = (x) => String(x ?? "").trim();
+  function date(v) {
+    const m = /^(\d{4})[-/]?(\d{1,2})[-/]?(\d{1,2})$/.exec(text(v));
+    if (!m) return "";
+    const d = m[1] + "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0");
+    return Number.isFinite(Date.parse(d)) && new Date(d).toISOString().startsWith(d) ? d : "";
+  }
+  function number(v) {
+    let s = text(v);
+    if (["", "-", "--", "—", "N/A"].includes(s)) return null;
+    s = s.replace(/^[¥￥]/, "").replace(/[元分%]$/, "");
+    check(/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(s), "数值异常，请检查千分位和小数");
+    const n = Number(s.replaceAll(",", ""));
+    check(Number.isFinite(n), "数值溢出");
+    return n;
+  }
+  const metrics = ["cost", "gmv", "orders", "views", "clicks", "ctr", "cpc", "cvr", "favorites", "cart"];
+  function adapt(platform, raw, unit) {
+    const a = adapters[platform];
+    check(a, "请选择平台");
+    const values = {};
+    for (const [k, aliases] of Object.entries(fields)) {
+      const hits = Object.keys(raw).filter((h) =>
+        [...aliases, ...(a[k] || [])].includes(h.replace(/[（(][元分%][)）]$/, "")),
+      );
+      check(hits.length <= 1, "指标重复，请保留一列 " + aliases[0]);
+      const h = hits[0];
+      const v = h ? text(raw[h]) : "";
+      if (!metrics.includes(k)) {
+        check(
+          !h || typeof raw[h] === "string" || raw[h] == null || Number.isSafeInteger(raw[h]),
+          "标识需使用文本",
+        );
+        values[k] = v;
+        continue;
+      }
+      if (k === "cost") check(h, "缺少消耗列");
+      let n = number(v);
+      // 三平台导出模板未经实店核实，仅按显式单位或手选单位折算，统一存元。
+      if (["cost", "gmv", "cpc"].includes(k) && h) {
+        const declared = h.match(/[（(]([元分])[)）]$/)?.[1] || v.match(/([元分])$/)?.[1];
+        check(!declared || !unit || unit === declared, "金额单位冲突");
+        check(declared || unit, "金额列请标注（元）或（分），或手动选单位");
+        if (n != null && (declared || unit) === "分") n /= 100;
+      }
+      if (["ctr", "cvr"].includes(k) && n != null) {
+        if (v.endsWith("%") || h.includes("%")) n /= 100;
+        check(n >= 0 && n <= 1, "比率请带百分号或填 0～1");
+      }
+      values[k] = n;
+    }
+    return values;
+  }
+  const rowKey = (r) => key(r.store, r.date, r.id, r.plan);
+  function batch(shop, input, unit, source, full, auto = false) {
+    check(shop && input.length, "请先绑定店铺并选择有效报表");
+    const at = new Date().toISOString(),
+      batch = crypto.randomUUID(),
+      seen = new Set();
+    const rows = input.map((raw, i) => {
+      const v = adapt(shop.platform, raw, unit),
+        prefix = "第 " + (i + 2) + " 行 · ";
+      check(!v.platform || adapters[shop.platform].names.includes(v.platform), prefix + "平台不一致");
+      check(
+        (!v.shop || v.shop === shop.id) &&
+          (!v.shopName || v.shopName === shop.name) &&
+          (!v.account || v.account === shop.account),
+        prefix + "店铺或账号不一致，已阻止导入",
+      );
+      check(!auto || (v.platform && v.shop), prefix + "缺平台或店铺 ID，需手动核对");
+      check(
+        v.id && !/^[+-]?[\d.]+e[+-]?\d+$/i.test(v.id) && !["合计", "总计"].includes(v.id),
+        prefix + "需要原始文本商品 ID，去掉汇总行",
+      );
+      const day = date(v.date);
+      check(day, prefix + "需要有效逐日日期");
+      const row = {
+        ...v,
+        platform: shop.platform,
+        shop: shop.id,
+        store: shop.key,
+        date: day,
+        raw,
+        batch,
+        at,
+        source,
+      };
+      delete row.account;
+      delete row.shopName;
+      check(!seen.has(rowKey(row)), prefix + "商品日或计划日重复，请核查报表粒度");
+      seen.add(rowKey(row));
+      return row;
+    });
+    check(
+      rows.every((r) => !!r.plan === !!rows[0].plan),
+      "计划明细与商品汇总不能混合",
+    );
+    const days = rows.map((r) => r.date).sort();
+    return {
+      id: batch,
+      at,
+      store: shop.key,
+      unit,
+      source,
+      grain: rows[0].plan ? "计划日" : "商品日",
+      from: days[0],
+      to: days.at(-1),
+      full,
+      rows,
+    };
+  }
+  function merge(state, b) {
+    const incoming = new Map(b.rows.map((r) => [rowKey(r), r]));
+    let changed = 0,
+      removed = 0,
+      added = incoming.size;
+    const keep = state.rows.filter((r) => {
+      if (r.store !== b.store || r.date < b.from || r.date > b.to) return true;
+      const next = incoming.get(rowKey(r));
+      check(!!r.plan === !!b.rows[0].plan, "同店同日已有另一粒度，禁止叠加");
+      if (next) {
+        added--;
+        if (key(r.raw) !== key(next.raw) || metrics.some((k) => r[k] !== next[k])) {
+          check(r.source === b.source, "重叠数据来源不同，请沿用原来源修订");
+          changed++;
+        } else return true;
+        return false;
+      }
+      if (b.full && r.source === b.source) {
+        removed++;
+        return false;
+      }
+      return true;
+    });
+    const retained = new Set(keep.map(rowKey));
+    const rows = keep.concat(b.rows.filter((r) => !retained.has(rowKey(r))));
+    return { added, changed, removed, rows };
+  }
+  const sum = (rows, k) =>
+    rows.length && rows.every((r) => Number.isFinite(r[k])) ? rows.reduce((s, r) => s + r[k], 0) : null;
+  const ratio = (a, b) => (a != null && b > 0 ? a / b : null);
+  function totals(rows) {
+    const out = {};
+    for (const k of metrics) out[k] = sum(rows, k);
+    out.roas = ratio(out.gmv, out.cost);
+    for (const [k, a, b] of [
+      ["ctr", "clicks", "views"],
+      ["cvr", "orders", "clicks"],
+      ["cpc", "cost", "clicks"],
+    ])
+      out[k] = rows.length === 1 && rows[0][k] != null ? rows[0][k] : ratio(out[a], out[b]);
+    return out;
+  }
+  function match(state, shop, erp) {
+    const byCode = new Map(),
+      bySku = new Map(),
+      codes = new Map();
+    function add(map, k, c) {
+      if (!text(k)) return;
+      if (!map.has(k)) map.set(k, new Set());
+      map.get(k).add(c);
+    }
+    for (const r of erp) {
+      if (r.店铺名称 !== shop.erp || !r.店铺款式编码) continue;
+      const c = r.店铺款式编码;
+      codes.set(c, r.商品名称);
+      add(byCode, c, c);
+      add(byCode, r.商品编码, c);
+      add(bySku, r.SKU编码, c);
+      add(bySku, r.商品编码, c);
+    }
+    const history = new Map(state.maps.filter((m) => m.store === shop.key).map((m) => [m.id, m.code]));
+    const items = new Map();
+    for (const r of state.rows) {
+      if (r.store !== shop.key) continue;
+      const item = items.get(r.id) || { id: r.id, title: r.title, rows: [], hits: new Set(byCode.get(r.id)) };
+      if (r.sku) for (const c of bySku.get(r.sku) || []) item.hits.add(c);
+      item.rows.push(r);
+      items.set(r.id, item);
+    }
+    for (const item of items.values()) {
+      const code =
+        history.get(item.id) || (byCode.has(item.id) && item.hits.size === 1 ? [...item.hits][0] : "");
+      item.code = codes.has(code) ? code : "";
+      item.manual = history.has(item.id);
+    }
+    return { codes, items: [...items.values()] };
+  }
+  function empty() {
+    return { format: "ledger-promo-1", revision: 0, shops: [], maps: [], rows: [], batches: [], notes: [] };
+  }
+  function validate(s) {
+    check(
+      s?.format === empty().format &&
+        ["shops", "maps", "rows", "batches", "notes"].every((k) => Array.isArray(s[k])),
+      "备份格式不符",
+    );
+    const stores = new Map(s.shops.map((x) => [x.key, x]));
+    check(
+      stores.size === s.shops.length && new Set(s.shops.map((x) => x.erp)).size === stores.size,
+      "绑定冲突",
+    );
+    for (const x of stores.values())
+      check(
+        Object.hasOwn(adapters, x.platform) &&
+          [x.id, x.name, x.account, x.erp].every((v) => typeof v === "string" && v.trim()) &&
+          x.key === key(x.platform, x.id),
+        "店铺绑定不完整",
+      );
+    const batches = new Map(s.batches.map((b) => [b.id, b]));
+    const keys = new Set(),
+      grain = new Map();
+    for (const r of s.rows) {
+      const x = stores.get(r.store),
+        b = batches.get(r.batch),
+        d = key(r.store, r.date);
+      check(
+        x &&
+          r.platform === x.platform &&
+          r.shop === x.id &&
+          b?.store === x.key &&
+          b.source === r.source &&
+          r.at === b.at &&
+          r.raw &&
+          date(r.date) &&
+          typeof r.id === "string" &&
+          r.id &&
+          metrics.every((k) => r[k] === null || Number.isFinite(r[k])) &&
+          !keys.has(rowKey(r)) &&
+          (!grain.has(d) || grain.get(d) === !!r.plan),
+        "备份行无效或重复",
+      );
+      keys.add(rowKey(r));
+      grain.set(d, !!r.plan);
+    }
+    for (const m of s.maps)
+      check(stores.has(m.store) && typeof m.code === "string" && typeof m.id === "string", "映射异常");
+    return s;
+  }
+  return {
+    adapters,
+    metrics,
+    key,
+    check,
+    date,
+    number,
+    batch,
+    merge,
+    match,
+    totals,
+    ratio,
+    sum,
+    empty,
+    validate,
+  };
+}
+
+function startPromo() {
+  const P = promoEngine(),
+    root = $("promo"),
+    ext = !!globalThis.chrome?.runtime?.id;
+  const { check, key, sum, ratio, totals, adapters } = P;
+  const shift = (d, n) => new Date(Date.parse(d) + 86400000 * n).toISOString().slice(0, 10);
+  const yesterday = () => new Date(Date.now() - 16 * 3600000).toISOString().slice(0, 10);
+  const fmt = (n) => (Number.isFinite(n) ? n.toFixed(2) : "—"),
+    pct = (n) => (Number.isFinite(n) ? fmt(n * 100) + "%" : "—");
+  const btn = (a, label, primary = false) =>
+    '<button class="btn ' +
+    (primary ? "primary" : "") +
+    '" data-pro="' +
+    esc(a) +
+    '">' +
+    esc(label) +
+    "</button>";
+  const select = (id, pairs, value) =>
+    '<select id="' +
+    id +
+    '">' +
+    pairs
+      .map(
+        ([k, v]) =>
+          '<option value="' +
+          esc(k) +
+          '" ' +
+          (String(k) === String(value) ? "selected" : "") +
+          ">" +
+          esc(v) +
+          "</option>",
+      )
+      .join("") +
+    "</select>";
+  const platforms = Object.entries(adapters).map(([k, a]) => [k, a.label]);
+  let db,
+    state = P.empty(),
+    screen = "home",
+    platform = "",
+    store = "",
+    period = 7,
+    draft = null,
+    notice = "",
+    actions = [],
+    busy = false;
+  const act = (fn, label) => btn("act" + (actions.push(fn) - 1), label);
+  const channel = new BroadcastChannel("ledger-promo-v1");
+  function transaction(next) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("ledger", next ? "readwrite" : "readonly"),
+        os = tx.objectStore("ledger"),
+        request = os.get("active");
+      let current,
+        conflict = false;
+      request.onsuccess = () => {
+        current = request.result || P.empty();
+        if (next) {
+          if (current.revision !== state.revision) {
+            conflict = true;
+            tx.abort();
+            return;
+          }
+          current = { ...next, revision: current.revision + 1 };
+          os.put(current, "active");
+        }
+      };
+      tx.oncomplete = () => resolve(current);
+      tx.onabort = () =>
+        reject(Error(conflict ? "另一个页面已更新，请刷新后重新预览" : "保存失败，上一批仍有效"));
+    });
+  }
+  async function save(next, msg) {
+    P.validate(next);
+    state = await transaction(next);
+    draft = null;
+    notice = msg;
+    channel.postMessage(state.revision);
+    draw();
+  }
+  function problem(e) {
+    notice = e.message || String(e);
+    const el = $("prNotice");
+    if (el) el.textContent = notice;
+    else root.textContent = notice;
+    window.__board.toast(notice, { kind: "warn" });
+  }
+  function scoped() {
+    return state.shops.filter((s) => (!platform || s.platform === platform) && (!store || s.key === store));
+  }
+  function erpRows(s) {
+    const rows = ROWS.filter((r) => r.店铺名称 === s.erp);
+    const ids = new Set(rows.map((r) => r.店铺编码).filter(Boolean));
+    if (ids.size > 1 || (s.erpId && ids.size && !ids.has(s.erpId))) return [];
+    return rows;
+  }
+  const directory = (s) => P.match(state, s, erpRows(s));
+  const between = (rows, start, end) => rows.filter((r) => r.date >= start && r.date <= end);
+  function erpValue(v) {
+    try {
+      return P.number(v);
+    } catch {
+      return null;
+    }
+  }
+  function erpData(rows) {
+    return rows.map((r) => ({
+      date: P.date(r.日期),
+      code: r.店铺款式编码,
+      profit: erpValue(r["利润-经营利润"]),
+      fee: erpValue(r["利润-其中：推广费"]),
+      amount: erpValue(r[SALES_COL]),
+    }));
+  }
+  function periodRange() {
+    const end = yesterday();
+    return { end, start: shift(end, 1 - period), prev: shift(end, 1 - 2 * period) };
+  }
+  function group(rows, field) {
+    const map = new Map();
+    for (const row of rows) {
+      const k = row[field];
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(row);
+    }
+    return map;
+  }
+  function summary(s) {
+    const { start, end, prev } = periodRange(),
+      erp = erpData(erpRows(s)),
+      { items } = directory(s),
+      all = items.flatMap((i) => i.rows),
+      rows = between(all, start, end),
+      ledger = between(erp, start, end),
+      matched = between(
+        items.filter((i) => i.code).flatMap((i) => i.rows),
+        start,
+        end,
+      ),
+      cost = sum(rows, "cost"),
+      fee = sum(ledger, "fee"),
+      profit = sum(ledger, "profit");
+    const days = (r) => new Set(r.map((x) => x.date)).size;
+    const latest = (r) =>
+      r
+        .map((x) => x.date)
+        .sort()
+        .at(-1) || "";
+    const delta = cost != null && fee != null ? cost - fee : null,
+      limit = fee == null ? null : Math.max(5, Math.abs(fee) * 0.03),
+      missing = days(rows) < period || days(ledger) < period;
+    const pending = items.filter((i) => !i.code),
+      links = [],
+      alerts = [];
+    const byCode = group(erp, "code"),
+      promos = group(
+        items.filter((i) => i.code),
+        "code",
+      );
+    for (const code of new Set([...byCode.keys(), ...promos.keys()])) {
+      if (!code) continue;
+      const data = byCode.get(code) || [],
+        ads = (promos.get(code) || []).flatMap((i) => i.rows),
+        cur = between(data, start, end),
+        before = between(data, prev, shift(start, -1)),
+        a = between(ads, start, end),
+        b = between(ads, prev, shift(start, -1));
+      if (!cur.length && !a.length) continue;
+      const now = totals(a),
+        last = totals(b),
+        net = sum(cur, "profit"),
+        prior = sum(before, "profit");
+      links.push({ code, net, cost: now.cost });
+      const alert = (rank, msg) => alerts.push({ rank, msg: code + " · " + msg, code });
+      if (
+        days(cur) === period &&
+        days(before) === period &&
+        net != null &&
+        net < 0 &&
+        prior != null &&
+        net < prior
+      )
+        alert(100 + prior - net, "亏损扩大 " + fmt(prior - net) + " 元");
+      if (days(a) === period && days(b) === period) {
+        if (last.cost > 0 && now.cost >= last.cost * 1.5)
+          alert(80, "消耗突增 " + pct(now.cost / last.cost - 1));
+        for (const [k, label] of [
+          ["ctr", "点击率"],
+          ["cvr", "转化率"],
+        ])
+          if (last[k] > 0 && now[k] != null && now[k] <= last[k] * 0.7)
+            alert(65, label + "下降 " + pct(1 - now[k] / last[k]));
+      }
+    }
+    const fresh = latest(all),
+      erpAt = latest(erp);
+    if (fresh < end || erpAt < end) alerts.push({ rank: 60, msg: "数据过期或缺失 · 核查导入" });
+    if (pending.length) alerts.push({ rank: 50, msg: pending.length + " 个待确认商品", pending: true });
+    if (!missing && delta != null && Math.abs(delta) > limit)
+      alerts.push({ rank: 90, msg: "费用差额 " + fmt(delta) + " 元，超过 " + fmt(limit) + " 元" });
+    return {
+      s,
+      rows,
+      profit,
+      fee,
+      cost,
+      delta,
+      limit,
+      missing,
+      pending: pending.length,
+      loss: ledger.length && profit != null ? links.filter((l) => l.net != null && l.net < 0).length : null,
+      coverage: ratio(matched.length ? sum(matched, "cost") : 0, cost),
+      fresh,
+      erpAt,
+      links,
+      alerts,
+    };
+  }
+  function go(page, s) {
+    screen = page;
+    if (s) {
+      store = s.key;
+      platform = s.platform;
+    }
+    draft = null;
+    notice = "";
+    draw();
+    root.scrollTop = 0;
+  }
+  const box = (title, content) => "<section><h3>" + esc(title) + "</h3>" + content + "</section>";
+  const line = (content) => '<div class="prLine">' + content + "</div>";
+  function home() {
+    const stats = scoped().map(summary),
+      { start, end } = periodRange();
+    if (!stats.length)
+      return box(
+        "开始核对推广与利润",
+        "先用顶栏导入聚水潭利润表，再绑定店铺并导入逐日推广报表。" + btn("import", "绑定第一家店", true),
+      );
+    let html = box(
+      start + " 至 " + end + " · 已入库数据",
+      line(
+        [
+          "消耗 ¥" + fmt(sum(stats, "cost")),
+          "经营净利润 ¥" + fmt(sum(stats, "profit")),
+          "亏损链接 " + (sum(stats, "loss") ?? "—"),
+        ]
+          .map((t) => "<strong>" + t + "</strong>")
+          .join(""),
+      ) +
+        line(
+          platforms
+            .filter(([k]) => stats.some((x) => x.s.platform === k))
+            .map(
+              ([k, name]) =>
+                "<span>" +
+                name +
+                " · 平台归因 ROAS " +
+                fmt(totals(stats.filter((x) => x.s.platform === k).flatMap((x) => x.rows)).roas) +
+                "</span>",
+            )
+            .join(""),
+        ) +
+        "<small>聚水潭 · " +
+        esc(tableMetaGet()?.basis || "归期待核对") +
+        "　缺失显示 —，缺日按已有日期计。平台消耗仅用于诊断。</small>",
+    );
+    html +=
+      '<div class="prCards">' +
+      stats
+        .map((x) =>
+          box(
+            adapters[x.s.platform].label + " / " + x.s.name,
+            line("消耗 ¥" + fmt(x.cost) + "　利润 ¥" + fmt(x.profit)) +
+              line("亏损 " + (x.loss ?? "—") + " 条　待确认 " + x.pending + "　消耗匹配 " + pct(x.coverage)) +
+              '<p class="' +
+              (x.missing ? "prWarn" : "") +
+              '">推广至 ' +
+              (x.fresh || "未导入") +
+              " · ERP 至 " +
+              (x.erpAt || "未导入") +
+              (x.missing ? " · 期间缺日" : "") +
+              "</p>" +
+              act(() => go("shop", x.s), "查看店铺明细"),
+          ),
+        )
+        .join("") +
+      "</div>";
+    const alerts = stats
+      .flatMap((x) => x.alerts.map((a) => ({ ...a, s: x.s })))
+      .sort((a, b) => b.rank - a.rank);
+    html += box(
+      "异常榜 · " + alerts.length,
+      alerts
+        .map((a) =>
+          line(
+            esc(a.s.name) +
+              "　" +
+              esc(a.msg) +
+              act(() => (a.code ? open(a.s, a.code) : go(a.pending ? "pending" : "shop", a.s)), "查看"),
+          ),
+        )
+        .join("") || "当前范围暂无命中",
+    );
+    html +=
+      "<small>对比前一等长完整周期。消耗上涨 ≥50%，点击率或转化率下降 ≥30%。费用差额超过 5 元与 ERP 推广费绝对值 3% 中的较大值才提示，缺日暂停对账报警。</small>";
+    if (screen === "shop" && stats.length === 1) {
+      const x = stats[0],
+        k = key(x.s.key, start, end);
+      html +=
+        box(
+          "费用核对 · " + x.s.name,
+          line(
+            "平台 " +
+              fmt(x.cost) +
+              " − ERP " +
+              fmt(x.fee) +
+              " = " +
+              fmt(x.delta) +
+              " 元　" +
+              (x.missing ? "缺日待补" : "容忍 ±" + fmt(x.limit)),
+          ) +
+            line(
+              select(
+                "prCause",
+                ["待核对", "导出范围", "退款", "归期", "缺日", "其他"].map((v) => [v, v]),
+                state.notes.find((n) => n.key === k)?.cause,
+              ) +
+                act(
+                  () =>
+                    save(
+                      {
+                        ...state,
+                        notes: [
+                          ...state.notes.filter((n) => n.key !== k),
+                          { key: k, cause: $("prCause").value },
+                        ],
+                      },
+                      "差异原因已保存",
+                    ),
+                  "记录原因",
+                ),
+            ),
+        ) +
+        box(
+          "店铺链接 · 按利润排序",
+          x.links
+            .sort((a, b) => (a.net ?? Infinity) - (b.net ?? Infinity))
+            .map((l) =>
+              line(act(() => open(x.s, l.code), l.code) + "消耗 " + fmt(l.cost) + "　经营利润 " + fmt(l.net)),
+            )
+            .join("") || "暂无匹配明细",
+        ) +
+        btn("pending", "核对商品");
+    }
+    return html;
+  }
+  function open(s, c) {
+    window.__board.openLink(c, { shops: [s.erp] });
+  }
+  function pending() {
+    return (
+      scoped()
+        .map((s) => {
+          const { items, codes } = directory(s);
+          return box(
+            s.name + " · " + items.filter((i) => !i.code).length + " 待确认",
+            items
+              .sort((a, b) => Number(!!a.code) - Number(!!b.code))
+              .map((i) => {
+                const id = "prMap" + actions.length;
+                const options = [...codes]
+                  .sort(([a], [b]) => Number(i.hits.has(b)) - Number(i.hits.has(a)))
+                  .map(([c, t]) => [c, c + " · " + (t || "")]);
+                return line(
+                  esc(i.id + " " + i.title) +
+                    " · " +
+                    (i.code ? (i.manual ? "人工" : "编码匹配") : "待确认") +
+                    select(id, [["", "选择 ERP 款式"], ...options], i.code) +
+                    act(() => {
+                      const code = $(id).value;
+                      check(codes.has(code), "请选择款式");
+                      return save(
+                        {
+                          ...state,
+                          maps: [...state.maps, { store: s.key, id: i.id, code, at: new Date().toISOString() }],
+                        },
+                        "映射已保存",
+                      );
+                    }, "确认"),
+                );
+              })
+              .join("") || "暂无推广商品",
+          );
+        })
+        .join("") || "请先绑定店铺"
+    );
+  }
+  function imports() {
+    const shops = [...new Set(ROWS.map((r) => r.店铺名称).filter(Boolean))];
+    return (
+      box(
+        "店铺登记",
+        line(
+          select("prPlatform", platforms, platform || platforms[0][0]) +
+            '<input id="prName" placeholder="平台店铺名"><input id="prId" placeholder="平台店铺 ID"><input id="prAccount" placeholder="账号标识（自定别名）">' +
+            select("prERP", [["", "选择聚水潭店铺"], ...shops.map((s) => [s, s])], "") +
+            btn("bind", "确认绑定"),
+        ) +
+          state.shops
+            .map((s) =>
+              line(
+                esc(adapters[s.platform].label + " / " + s.name + " · " + s.id + " → " + s.erp) +
+                  act(() => go("import", s), "选用"),
+              ),
+            )
+            .join(""),
+      ) +
+      box(
+        "逐日商品推广报表 · 平台归因",
+        line(
+          '<input type="file" id="prFile" accept=".csv,.xlsx,.tsv,.json">' +
+            select(
+              "prUnit",
+              [
+                ["", "按列名单位"],
+                ["元", "金额为元"],
+                ["分", "金额为分"],
+              ],
+              "",
+            ) +
+            '<label><input type="checkbox" id="prFull"> 完整修订（覆盖预览期间同来源同粒度）</label>',
+        ) +
+          '<textarea id="prText" placeholder="或粘贴 CSV / Excel 表格，首行列名。平台、店铺ID、日期、商品ID、消耗（元）、归因成交额（元）、成交笔数、展现、点击、点击率、点击单价（元）、转化率、收藏、加购、计划ID"></textarea>' +
+          line(
+            btn("preview", "预览差异", true) +
+              btn("template", "下载空模板") +
+              "手动导入请在顶部选定一家店。无身份列的文件需自行核对。",
+          ) +
+          '<div id="prPreview"></div>',
+      ) +
+      box(
+        "同步状态",
+        platforms
+          .map(([, n]) => line(n + " · 页面接口未接通，登录店铺与域名待验证 · 支持文件或粘贴"))
+          .join("") +
+          (ext
+            ? line(
+                '<input id="prUrl" type="url" placeholder="当前推广页 HTTPS 地址">'+btn("connect","连接登记平台的页面")+btn("disconnect","解除该平台页面连接")+
+                btn("folder", "授权推广下载专用目录") +
+                  btn("scan", "检查最新报表") + btn("daily","切换每日 9 点检查") +
+                  btn("push", "发送逐日摘要至本机 Agent"),
+              ) +
+              "<small>先选登记平台并连接唯一登录页（实验功能，需页面单独一行显示“店铺ID：编号”）。看板打开时监听推广下载。自动导入仅限带平台、店铺ID、日期和显式单位的新日期文件。重叠需预览。请使用独立目录。</small>"
+            : "单文件版请手动导入。") +
+          line(
+            btn("backup", "导出推广备份") +
+              '恢复 <input id="prRestore" type="file" accept=".json">' +
+              btn("restore", "校验并恢复"),
+          ),
+      ) +
+      box(
+        "生效批次 · 最近 20 次",
+        state.batches
+          .slice(-20)
+          .reverse()
+          .map((b) =>
+            line(
+              esc(
+                [
+                  state.shops.find((s) => s.key === b.store)?.name,
+                  b.from,
+                  b.to,
+                  b.grain,
+                  b.source,
+                  new Date(b.at).toLocaleString(),
+                  b.count + " 行",
+                ].join(" · "),
+              ),
+            ),
+          )
+          .join("") || "暂无批次",
+      )
+    );
+  }
+  function draw() {
+    actions = [];
+    const available = state.shops.filter((s) => !platform || s.platform === platform);
+    root.innerHTML =
+      '<div class="prHead">' +
+      line(
+        select("prSite", [["", "全部平台"], ...platforms], platform) +
+          select(
+            "prStore",
+            [["", "全部店铺"], ...available.map((s) => [s.key, s.name + " · " + s.id])],
+            store,
+          ) +
+          select(
+            "prDays",
+            [
+              [1, "昨日"],
+              [7, "近 7 天"],
+              [30, "近 30 天"],
+            ],
+            period,
+          ) +
+          btn("home", "总预览", screen === "home") +
+          btn("import", "导入 / 同步状态", screen === "import") +
+          btn("pending", "待确认商品", screen === "pending"),
+      ) +
+      '<div role="status" id="prNotice">' +
+      esc(notice) +
+      "</div></div>" +
+      (screen === "import" ? imports() : screen === "pending" ? pending() : home());
+    if (screen === "shop")
+      root
+        .querySelectorAll("section")
+        [root.querySelectorAll("section").length - 2]?.scrollIntoView({ block: "start" });
+  }
+  function download(name, body) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([body]));
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+  }
+  const template =
+    "平台,店铺ID,日期,商品ID,商品名称,消耗（元）,归因成交额（元）,成交笔数,展现,点击,点击率,点击单价（元）,转化率,收藏,加购,计划ID";
+  async function parse(file, paste) {
+    let data,
+      txt = paste;
+    if (file) {
+      const buf = await file.arrayBuffer();
+      if (new Uint8Array(buf)[0] === 80 && new Uint8Array(buf)[1] === 75) {
+        const sheets = await impReadXlsx(buf);
+        check(sheets.length === 1, "请选择单工作表 XLSX");
+        data = sheets[0].rows;
+      } else {
+        txt = new TextDecoder().decode(buf);
+        if (txt.includes("�")) txt = new TextDecoder("gb18030").decode(buf);
+      }
+    }
+    if (!data) {
+      check(txt.trim(), "请选择文件或粘贴");
+      if (/^[\[{]/.test(txt.trim())) {
+        const j = JSON.parse(txt);
+        const rows = j.promo || j;
+        check(Array.isArray(rows), "需要逐行 JSON 数组");
+        return rows;
+      }
+      data = txt.split("\n")[0].includes("\t")
+        ? txt
+            .trimEnd()
+            .split(/\r?\n/)
+            .map((r) => r.split("\t"))
+        : parseCSV(txt);
+    }
+    const headers = data.shift().map((x) => String(x).trim());
+    check(headers.every(Boolean) && new Set(headers).size === headers.length, "请清除空白或重复表头");
+    return data
+      .filter((r) => r.some((x) => String(x ?? "").trim()))
+      .map((r) => {
+        check(r.length <= headers.length, "多余列，请检查分隔符");
+        return Object.fromEntries(headers.map((h, i) => [h, r[i] ?? ""]));
+      });
+  }
+  async function commit() {
+    check(draft && draft.rev === state.revision, "请重新预览");
+    const { b, d } = draft;
+    const { rows, ...meta } = b;
+    await save(
+      { ...state, rows: d.rows, batches: [...state.batches, { ...meta, count: rows.length }] },
+      "已生效 " + rows.length + " 行 · " + b.from + " 至 " + b.to,
+    );
+  }
+  async function preview(file, auto = false) {
+    if(auto)check(!draft,"已有暂存报表，请先确认或取消");
+    draft = null;
+    const input = await parse(file, auto ? "" : $("prText").value);
+    if(auto)check(file.lastModified>Date.now()-86400000,"报表超过 24 小时，请手动预览");
+    let shop = state.shops.find((s) => s.key === store);
+    if (auto) {
+      const first = input[0] || {},
+        site = first.平台 || first.platform,
+        id = first.店铺ID || first.shopId;
+      const found = state.shops.find((s) => adapters[s.platform].names.includes(site) && s.id === id);
+      check(found, "下载报表缺平台或店铺 ID，或店铺未登记，请手动核对");
+      check(
+        (!shop || shop.key === found.key) && (!platform || platform === found.platform),
+        "下载店铺与筛选不符，已阻止",
+      );
+      shop = found;
+      const verified=await chrome.runtime.sendMessage({type:"promo:verify",platform:found.platform,shop:found.id});
+      check(verified?.ok,verified?.msg||"未核实当前登录店铺");
+    }
+    const b = P.batch(
+      shop,
+      input,
+      auto ? "" : $("prUnit").value,
+      file ? "导出文件" : "手动粘贴",
+      !auto && $("prFull").checked,
+      auto,
+    );
+    const d = P.merge(state, b);
+    if (!d.added && !d.changed && !d.removed) {
+      notice = "文件内容已生效，无需重复导入";
+      $("prNotice").textContent = notice;
+      return;
+    }
+    const before = state.rows.filter((r) => r.store === shop.key && r.date >= b.from && r.date <= b.to),
+      after = d.rows.filter((r) => r.store === shop.key && r.date >= b.from && r.date <= b.to);
+    if (auto) check(!before.length, "下载期间已有数据，请手动预览差异");
+    draft = { rev: state.revision, b, d };
+    if (auto) return commit();
+    $("prPreview").innerHTML = box(
+      "暂存 · " + shop.name + " / " + shop.id + " · " + b.grain,
+      b.from +
+        " 至 " +
+        b.to +
+        "　新增 " +
+        d.added +
+        "　修改 " +
+        d.changed +
+        "　移除 " +
+        d.removed +
+        "　消耗 ¥" +
+        fmt(sum(before, "cost")) +
+        " → ¥" +
+        fmt(sum(after, "cost")) +
+        line(btn("apply", "已核实店铺与范围，确认生效", true) + btn("import", "取消")),
+    );
+  }
+  let folder;
+  async function scan(name) {
+    check(folder, "请先授权推广下载专用目录");
+    check((await folder.queryPermission()) === "granted", "请重新授权目录");
+    let newest;
+    for await (const entry of folder.values()) {
+      if (entry.kind !== "file" || !/[.](xlsx|csv|tsv)$/i.test(entry.name) || (name && entry.name !== name))
+        continue;
+      const file = await entry.getFile();
+      if (!newest || file.lastModified > newest.lastModified) newest = file;
+    }
+    check(newest, "目录未找到对应文件，请手动选择");
+    await preview(newest, true);
+  }
+  async function push() {
+    const rows = [];
+    for (const s of state.shops) {
+      const { items } = directory(s);
+      for (const i of items) {
+        for (const [date, groupRows] of group(i.rows, "date"))
+          rows.push({ date, platform: s.platform, shop: s.id, id: i.id, code: i.code, ...totals(groupRows) });
+      }
+    }
+    const result = await chrome.runtime.sendMessage({ type: "promo:summary", rows });
+    check(result?.ok, result?.msg || result?.error || "请检查本机服务");
+    $("prNotice").textContent = "已发送 " + rows.length + " 条逐日摘要";
+  }
+  const value = (id) => $(id).value.trim();
+  async function action(a) {
+    if (a.startsWith("act")) return actions[Number(a.slice(3))]();
+    if (["home", "pending", "import"].includes(a)) return go(a);
+    if(a==="disconnect"){
+      const {promoSites={}}=await chrome.storage.local.get("promoSites");
+      for(const origin of Object.keys(promoSites)){
+        if(promoSites[origin]!==value("prPlatform"))continue;
+        const id="promo-"+origin.replace(/[^a-z0-9]/gi,"-");
+        await chrome.scripting.unregisterContentScripts({ids:[id]}).catch(()=>{});
+        delete promoSites[origin];
+      }
+      await chrome.storage.local.set({promoSites});
+      $("prNotice").textContent="已解除页面连接，刷新后台页面移除按钮。可在扩展设置中撤销站点权限";
+      return;
+    }
+    if(a==="connect"){
+      const url=new URL(value("prUrl"));
+      const site=value("prPlatform");
+      check(url.protocol==="https:","只支持 HTTPS 登录页");
+      check(await chrome.permissions.request({origins:[url.origin+"/*"]}),"站点未授权");
+      const res=await chrome.runtime.sendMessage({type:"promo:register",url:url.origin,platform:site});
+      check(res?.ok,res?.msg||"页面未接通");
+      const found=state.shops.find(s=>s.platform===site&&s.id===res.id);
+      if(found){check(!store||store===found.key,"登录店铺与选择不一致");go("import",found);$("prNotice").textContent="已识别 "+found.name;return}
+      $("prId").value=res.id;
+      $("prName").focus();
+      $("prNotice").textContent="新店铺 · 已填入 ID，请补齐登记信息并确认绑定";
+      return;
+    }
+    if(a==="daily"){
+      if(await chrome.alarms.get("promo-daily")){
+        await chrome.alarms.clear("promo-daily");
+        $("prNotice").textContent="每日检查已关闭";
+      }else{
+        check(folder,"请先授权专用目录");
+        await chrome.alarms.create("promo-daily",{periodInMinutes:15});
+        $("prNotice").textContent="已启用 · 需本机服务及看板打开。每日北京时间 9 点后检查最新文件一次";
+      }
+      return;
+    }
+    if (a === "bind") {
+      const s = {
+        name: value("prName"),
+        id: value("prId"),
+        account: value("prAccount"),
+        platform: value("prPlatform"),
+        erp: value("prERP"),
+      };
+      check(Object.values(s).every(Boolean), "请填写全部登记信息并选择 ERP 店铺");
+      s.key = key(s.platform, s.id);
+      const erp = erpRows(s);
+      check(erp.length, "ERP 同名店铺编码冲突");
+      s.erpId = erp.find((r) => r.店铺编码)?.店铺编码 || "";
+      check(
+        !state.shops.some((x) => x.key === s.key || x.erp === s.erp || (s.erpId && s.erpId === x.erpId)),
+        "该平台店铺或 ERP 店铺已绑定",
+      );
+      await save({ ...state, shops: [...state.shops, s] }, "绑定成功");
+      return go("import", s);
+    }
+    if (a === "preview") return preview($("prFile").files[0]);
+    if(a==="apply"){
+      if(ext&&draft){const shop=state.shops.find(s=>s.key===draft.b.store);
+        const sites=(await chrome.storage.local.get("promoSites")).promoSites||{};
+        if(Object.values(sites).includes(shop.platform)){
+          const result=await chrome.runtime.sendMessage({type:"promo:verify",platform:shop.platform,shop:shop.id});
+          check(result?.ok,result?.msg||"请核实当前店铺");
+        }
+      }
+      return commit();
+    }
+    if (a === "template") return download("推广空模板.csv", "\uFEFF" + template + "\n");
+    if (a === "backup") return download("推广备份-" + Date.now() + ".json", JSON.stringify(state));
+    if (a === "restore") {
+      const file = $("prRestore").files[0];
+      check(file, "请选择推广备份");
+      const next = P.validate(JSON.parse(await file.text()));
+      if (
+        confirm(
+          "恢复 " +
+            next.shops.length +
+            " 家店 " +
+            next.rows.length +
+            " 行，将替换当前推广库并自动下载原库备份，确认恢复？",
+        )
+      ) {
+        download("恢复前推广备份.json", JSON.stringify(state));
+        await save(next, "已恢复");
+        go("home");
+        store = platform = "";
+        draw();
+      }
+      return;
+    }
+    if (a === "folder") {
+      folder = await showDirectoryPicker({ mode: "read" });
+      const tx = db.transaction("ledger", "readwrite");
+      tx.objectStore("ledger").put(folder, "folder");
+      $("prNotice").textContent = "已授权目录 · " + folder.name;
+      return;
+    }
+    if (a === "scan") return scan();
+    if (a === "push") return push();
+  }
+  async function run(fn) {
+    if (busy) return problem(Error("正在处理上一项，请稍后手动检查"));
+    busy = true;
+    root.inert = true;
+    try {
+      await fn();
+    } catch (e) {
+      problem(e);
+    } finally {
+      busy = false;
+      root.inert = false;
+    }
+  }
+  root.onclick = (e) => {
+    const a = e.target.closest("[data-pro]")?.dataset.pro;
+    if (a) run(() => action(a));
+  };
+  root.oninput = () => {
+    draft = null;
+    if ($("prPreview")) $("prPreview").replaceChildren();
+  };
+  root.onchange = (e) => {
+    const { id, value } = e.target;
+    if (id === "prSite") {
+      platform = value;
+      store = "";
+    } else if (id === "prStore") store = value;
+    else if (id === "prDays") period = Number(value);
+    else return;
+    if (screen === "shop" && !store) screen = "home";
+    draw();
+  };
+  function drawer(rows, code) {
+    const el = $("prDrawer");
+    el.replaceChildren();
+    el.classList.add("hidden");
+    const names = new Set(rows.map((r) => r.店铺名称));
+    if (!code || names.size !== 1) return;
+    const s = state.shops.find((x) => names.has(x.erp));
+    if (!s) return;
+    const ads = directory(s)
+      .items.filter((i) => i.code === code)
+      .flatMap((i) => i.rows);
+    const { start, end } = periodRange(),
+      current = between(ads, start, end),
+      data = between(erpData(erpRows(s).filter((r) => r.店铺款式编码 === code)), start, end);
+    const args = ["amount", "fee", "profit"].map((k) => sum(data, k));
+    const t = totals(current),
+      labels = {
+        cost: "消耗",
+        gmv: "归因成交额",
+        roas: "ROAS",
+        orders: "成交笔数",
+        views: "展现",
+        clicks: "点击",
+        ctr: "点击率",
+        cpc: "点击单价",
+        cvr: "转化率",
+        favorites: "收藏",
+        cart: "加购",
+      };
+    const daily = [...group(current, "date")].map(([date, r]) => ({ 日期: date, ...totals(r) }));
+    el.classList.remove("hidden");
+    el.innerHTML =
+      "<details><summary>推广表现 · " +
+      adapters[s.platform].label +
+      " · " +
+      start +
+      " 至 " +
+      end +
+      "　消耗 " +
+      fmt(t.cost) +
+      "　归因 ROAS " +
+      fmt(t.roas) +
+      "　平衡投产 " +
+      fmt(args.includes(null) ? null : calcRoi(...args)) +
+      "</summary>" +
+      line(
+        Object.entries(labels)
+          .map(
+            ([k, label]) =>
+              "<span>" + label + " " + (["ctr", "cvr"].includes(k) ? pct(t[k]) : fmt(t[k])) + "</span>",
+          )
+          .join(""),
+      ) +
+      select("prMetric", Object.entries(labels), "cost") +
+      '<div id="prTrend"></div></details>';
+    const trend = () => {
+      const k = $("prMetric").value;
+      $("prTrend").innerHTML = lfFieldChart(
+        daily.map((r) => ({
+          日期: r.日期,
+          [labels[k]]: r[k] == null ? "" : ["ctr", "cvr"].includes(k) ? pct(r[k]) : r[k],
+        })),
+        labels[k],
+      );
+    };
+    $("prMetric").onchange = trend;
+    trend();
+  }
+  window.__promo = { drawer, draw };
+  const request = indexedDB.open("adledger_promotion_v1", 1);
+  request.onupgradeneeded = () => request.result.createObjectStore("ledger");
+  request.onerror = () => problem(request.error);
+  request.onsuccess = async () => {
+    try {
+      db = request.result;
+      state = P.validate(await transaction());
+      draw();
+      const handle = db.transaction("ledger").objectStore("ledger").get("folder");
+      handle.onsuccess = () => (folder = handle.result);
+      channel.onmessage = async () => {
+        if (busy || draft) {
+          problem(Error("其他页面有更新，请刷新"));
+          return;
+        }
+        state = await transaction();
+        draw();
+      };
+      if (ext)
+        chrome.runtime.onMessage.addListener((m,sender,respond) => {
+          if(m.type==="promo:daily") {respond({ok:true});run(()=>scan());return}
+          if(m.type==="promo:stopped")problem(Error("每日检查已停止，请核对本机服务和看板页面"));
+          if (m.type === "promo:download" && folder) run(() => scan(m.name));
+          if(m.type!=="promo:table"||sender.tab)return;
+          if(busy||draft){respond({ok:false,msg:"请先完成看板中的导入"});return}
+          run(async()=>{
+            try{
+              const shop=state.shops.find(x=>x.platform===m.platform&&x.id===m.id);
+              check(shop,"请先在看板绑定该店铺");
+              check((!store||store===shop.key)&&(!platform||platform===m.platform),"登录店铺与筛选不符");
+              const b=P.batch(shop,m.rows,"","页面可见表格",false);
+              const d=P.merge(state,b);
+              go("import",shop);
+              switchView("promo");
+              draft={b,d,rev:state.revision};
+              $("prPreview").innerHTML=box("页面仅当前页 · "+shop.name,b.from+" 至 "+b.to+" 新增 "+d.added+" 修改 "+d.changed+" 消耗 "+fmt(sum(b.rows,"cost"))+btn("apply","确认当前页生效",true)+btn("import","取消"));
+              respond({ok:false,msg:"已暂存，请到看板确认当前页"});
+            }catch(e){respond({ok:false,msg:e.message});throw e}
+          });
+          return true;
+        });
+      window.addEventListener("board:data-changed", () => {
+        if (!busy && !draft) draw();
+      });
+    } catch (e) {
+      problem(e);
+    }
+  };
+  switchView("promo");
+}
+startPromo();
+
 
   /* ================= 以上为 index.html 原内联脚本 ================= */
 

@@ -998,14 +998,18 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 }
 @media(min-width:601px) and (max-height:560px){body{overflow-y:auto}#tableWrap{min-height:160px}}
 </style>
+<style>
+#promo{flex:1;min-height:0;overflow:auto;padding:0 clamp(12px,3vw,52px) 50px;font-size:var(--fs-md);line-height:1.7}#promo section,.prHead,#prDrawer{background:var(--panel);border:1px solid var(--border2);border-radius:14px;padding:16px;margin:10px 0}#promo h3{font-size:var(--fs-lg);margin:0 0 8px}.prLine{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 0}.prLine strong{font-size:var(--fs-xl);margin-right:20px}.prCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:12px}.prLine select,.prLine input,#prMetric,#prText{background:var(--panel2);color:inherit;border:1px solid var(--border2);padding:8px;border-radius:8px;max-width:100%;font-size:var(--fs-md)}#prText{width:100%;height:95px}#prNotice,.prWarn{color:var(--neg)}#prDrawer{margin:4px 12px;padding:8px 12px;max-height:38vh;overflow:auto;flex:none;font-size:var(--fs-md)}#prDrawer summary{cursor:pointer;font-weight:600}#promo small{color:var(--text3);font-size:var(--fs-sm)}
+</style>
 
 </head>
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-22 · 连接测试有步骤失败时不再显示全部通过">v3.15.3</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-29 · 三平台推广总预览、导入与费用核对">v3.16.0</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
+    <button type="button" class="vtab" data-view="promo" role="tab" aria-selected="false">总预览</button>
     <button type="button" class="vtab on" data-view="detail" role="tab" aria-selected="true">📋 明细</button>
     <button type="button" class="vtab" data-view="sum" role="tab" aria-selected="false">📊 汇总</button>
     <button type="button" class="vtab" data-view="ledger" role="tab" aria-selected="false">🗂 付费调整记录<span id="ledgerCnt" class="vcount">0</span></button>
@@ -1029,6 +1033,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
   <button type="button" id="lossStory" title="查看该链接的趋势与调整记录"></button>
   <button type="button" id="lossPause" aria-pressed="false">暂停轮播</button>
 </div>
+<main id="promo" class="hidden">读取本机推广数据…</main>
 <div class="stats" id="statsBar"></div>
 
 <!-- 明细页工具条：搜索 / 排序 / 显示列 / 清空筛选（只在明细页出现） -->
@@ -1217,6 +1222,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
     <button class="close" data-act="closeDrawer">✕</button>
   </div>
   <div class="dtabs" id="dTabs" style="display:none"></div>
+  <div id="prDrawer" class="hidden"></div>
   <div class="dadj" id="dAdj"></div>
   <div class="dtools">
     <button class="btn" id="dBack" style="display:none">← 返回</button>

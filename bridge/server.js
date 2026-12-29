@@ -222,6 +222,25 @@ async function handleRequest(req, res) {
   }
 
   try {
+    if (req.method === "GET" && pathname === "/api/promotion/schedule") {
+      const now = new Date(Date.now() + 8 * 3600000);
+      return sendJson(req,res,200,{day:now.toISOString().slice(0,10),due:now.getUTCHours()>=9});
+    }
+    if (pathname === "/api/promotion") {
+      const file = path.join(DATA_DIR,"promotion.json");
+      if(req.method === "GET") return sendJson(req,res,200,readJson(file,{syncedAt:null,rows:[]}));
+      if(req.method === "POST") {
+        const {rows}=await readBody(req);
+        const ids=["platform","shop","id","code","date"];
+        const metrics=["cost","gmv","orders","views","clicks","ctr","cpc","cvr","favorites","cart","roas"];
+        if(!Array.isArray(rows)||!rows.every(row=>row && ids.every(k=>typeof row[k]==="string") &&
+          metrics.every(k=>row[k]===null||Number.isFinite(row[k])) && Object.keys(row).every(k=>ids.includes(k)||metrics.includes(k)))) {
+          return sendJson(req,res,400,{error:"需要逐日推广摘要"});
+        }
+        writeJson(file,{syncedAt:Date.now(),rows});
+        return sendJson(req,res,200,{ok:true,count:rows.length});
+      }
+    }
     if (req.method === "GET" && pathname === "/api/analysis/progress") {
       const snap = readJson(FILES.snapshot, null);
       const total = analysisTotal(snap);

@@ -1425,6 +1425,10 @@ if (chrome.downloads && chrome.downloads.onChanged) {
   chrome.downloads.onChanged.addListener(function (delta) {
     if (!delta || !delta.state || delta.state.current !== "complete") return;
     jxCapture(delta.id);
+    chrome.downloads.search({id:delta.id}).then(([item])=>{
+      const name=item?.filename?.replaceAll(String.fromCharCode(92),"/").split("/").pop();
+      if(name && /[.](csv|tsv|xlsx)$/i.test(name)) chrome.runtime.sendMessage({type:"promo:download",name}).catch(()=>{});
+    });
   });
 }
 
@@ -1664,6 +1668,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return { ok: true, health: r.data };
     }, sendResponse);
   }
+  if(type==="promo:summary" && sender.url?.split(/[?#]/)[0]===chrome.runtime.getURL("app.html")){
+    return reply(async()=>bridgeFetch(await getBridgeCfg(),"/api/promotion",{method:"POST",body:JSON.stringify({rows:msg.rows})}),sendResponse);
+  }
   if (type === "bridge:push") {
     return reply(() => queueBridgeSnapshot(msg.payload || {}, !!msg.force), sendResponse);
   }
@@ -1720,4 +1727,62 @@ chrome.action.onClicked.addListener(async () => {
   }
   const tab = await chrome.tabs.create({ url: target });
   if (tab && tab.id) await sset({ [TAB_KEY]: tab.id });
+});
+
+// 每个站点仅允许用户明确登记的一个平台，重新读取当前页面身份。
+async function registerPromoPage(url, platform) {
+  const {protocol,origin}=new URL(url);
+  if(protocol!=='https:')throw Error('请输入已登录后台的 HTTPS 地址');
+  const pattern=origin+'/*';
+  const sites=await sget('promoSites')||{};
+  if(sites[origin] && sites[origin]!==platform)throw Error('该站点已绑定其他平台');
+  const tabs=await chrome.tabs.query({url:pattern});
+  if(tabs.length!==1)throw Error('请保留一个该站点的登录页面后再连接');
+  const id='promo-'+origin.replace(/[^a-z0-9]/gi,'-');
+  if(!(await chrome.scripting.getRegisteredContentScripts({ids:[id]})).length){
+    await chrome.scripting.registerContentScripts([{id,matches:[pattern],js:['promotion-page.js'],runAt:'document_idle'}]);
+  }
+  await sset({promoSites:{...sites,[origin]:platform}});
+  await chrome.scripting.executeScript({target:{tabId:tabs[0].id},files:['promotion-page.js']});
+  const result=await chrome.tabs.sendMessage(tabs[0].id,{type:'promo:identify'});
+  if(!result?.id)throw Error(result?.error||'无法识别店铺');
+  return {ok:true,id:result.id};
+}
+async function promoIdentity(platform,shop,origin){
+  const sites=await sget('promoSites')||{};
+  const urls=Object.keys(sites).filter(site=>sites[site]===platform&&(!origin||origin===site));
+  if(!urls.length)throw Error('尚未登记实际推广后台，自动同步暂停，请手动核对');
+  const tabs=await chrome.tabs.query({url:urls.map(site=>site+'/*')});
+  if(tabs.length!==1)throw Error('请保留唯一已登记的推广页面');
+  const result=await chrome.tabs.sendMessage(tabs[0].id,{type:'promo:identify'});
+  if(!result?.id||result.id!==shop)throw Error(result?.error||'当前登录店铺与报表不一致');
+  return {ok:true};
+}
+chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
+  if(sender.url?.split(/[?#]/)[0]===chrome.runtime.getURL('app.html')){
+    if(msg.type==='promo:register')return reply(()=>registerPromoPage(msg.url,msg.platform),respond);
+    if(msg.type==='promo:verify')return reply(()=>promoIdentity(msg.platform,msg.shop),respond);
+  }
+  if(msg.type==='promo:visible'&&sender.tab&&sender.frameId===0){
+    return reply(async()=>{
+      const origin=new URL(sender.url).origin;
+      const platform=(await sget('promoSites'))?.[origin];
+      if(!platform)throw Error('未登记的来源');
+      await promoIdentity(platform,msg.id,origin);
+      return chrome.runtime.sendMessage({type:'promo:table',platform,id:msg.id,rows:msg.rows});
+    },respond);
+  }
+});
+
+chrome.alarms.onAlarm.addListener(async alarm=>{
+  if(alarm.name!=="promo-daily")return;
+  try{
+    const {data}=await bridgeFetch(await getBridgeCfg(),"/api/promotion/schedule",{});
+    if(!data.due||await sget("promoLastCheck")===data.day)return;
+    await sset({promoLastCheck:data.day});
+    await chrome.runtime.sendMessage({type:"promo:daily"});
+  }catch{
+    await chrome.alarms.clear("promo-daily");
+    chrome.runtime.sendMessage({type:"promo:stopped"}).catch(()=>{});
+  }
 });

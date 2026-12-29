@@ -140,3 +140,10 @@ v3.12.2 起，每次同步都会生成 `batchId`。读取快照后，可向 `/ap
   }
 }
 ```
+
+
+## v3.16.0 推广摘要
+
+扩展在总预览 → 导入 / 同步状态主动发送。POST /api/promotion 接收 {rows} 并原子替换最近一次本机快照。GET /api/promotion 或 MCP get_promotion_summary 返回 {syncedAt, rows}，时间为毫秒，空时间表示尚未推送。沿用 Host、Origin 与令牌检查。按 platform、shop、id、date 区分，code 为空表示待确认。cost / gmv / cpc 单位为元，ctr / cvr 为小数，空值保持 null。按平台分别计算归因成交额之和除以消耗之和。净利润直接取 ERP。推送为手动快照，分析前核对日期。
+
+GET /api/promotion/schedule 按北京时间返回 day 和 due。扩展启用每日检查后，每 15 分钟查询本机服务，每天 9 点后最多触发一次专用目录最新文件检查。

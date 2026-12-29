@@ -61,6 +61,10 @@ const TOOLS = [
     } }, annotations: { destructiveHint: false, openWorldHint: false }
   },
   {
+    name: "get_promotion_summary", description: "读取最近一次手动推送的逐日平台归因摘要，按平台分开计算 ROAS，禁止重复扣减推广费",
+    inputSchema: {type:"object",properties:{}}, annotations:{readOnlyHint:true}
+  },
+  {
     name: "get_board_snapshot",
     description: "读取投放利润看板最新的每链接体检摘要、命中规则标签、当前预设分析方案、个人操盘习惯本、纠偏反馈日志、实战画像以及调整记录与计划。",
     inputSchema: {
@@ -218,6 +222,7 @@ async function analyzeCurrent(args) {
 async function callTool(name, args) {
   args = args || {};
   if (name === "analyze_ad_links") return analyzeCurrent(args);
+  if(name==="get_promotion_summary") return readJson(path.join(DATA_DIR,"promotion.json"),{syncedAt:null,rows:[]});
   if (name === "get_board_snapshot") {
     const snap = readJson(FILES.snapshot, null);
     if (!snap) return { error: "尚未收到看板数据。请先运行「启动本地AI接口.bat」，并在 Edge 看板「🤖 AI 诊断 → 🔌 本地接口」点一次「立即推送」。" };
@@ -324,7 +329,7 @@ async function handleLine(line, client, session) {
     });
   }
   if (method === "tools/list") {
-    return send({ jsonrpc: "2.0", id, result: { tools: client ? TOOLS.filter(t => t.name === "analyze_ad_links") : TOOLS } });
+    return send({ jsonrpc: "2.0", id, result: { tools: client ? TOOLS.filter(t => ["analyze_ad_links","get_promotion_summary"].includes(t.name)) : TOOLS } });
   }
   if (method === "prompts/list") return send({ jsonrpc:"2.0", id, result:{prompts:[{name:"analyze_ad_links",description:"分析投放链接并交回看板"}]} });
   if (method === "prompts/get" && req.params?.name === "analyze_ad_links") return send({ jsonrpc:"2.0", id, result:{messages:[{role:"user",content:{type:"text",text:"分析投放链接，把报告放回看板。"}}]} });
@@ -332,7 +337,7 @@ async function handleLine(line, client, session) {
     const p = req.params || {};
     let out;
     try {
-      if (client && p.name !== "analyze_ad_links") throw Error("此连接提供「分析投放链接」工具");
+      if (client && !["analyze_ad_links","get_promotion_summary"].includes(p.name)) throw Error("此连接提供「分析投放链接」工具");
       const args = client ? { ...p.arguments, agent: CLIENTS[client] } : session.codex && ["analyze_ad_links", "push_diagnosis"].includes(p.name)
         ? { ...p.arguments, agent: "Codex" } : p.arguments;
       out = await callTool(p.name, args || {});
