@@ -1808,7 +1808,8 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
     return reply(async()=>{
       const {steps,tables,platform,startedAt}=msg;
       if(!Array.isArray(steps)||!Array.isArray(tables)||steps.length>80||tables.length>15)throw Error('适配包格式错误');
-      await sset({['guide:'+platform]:{platform,origin:new URL(sender.url).origin,startedAt,savedAt:Date.now(),steps,tables}});
+      const mode=platform==='pdd'?{dateControl:'calendar',refresh:'on-date-change',exportAvailable:false}:{};
+      await sset({['guide:'+platform]:{platform,...mode,origin:new URL(sender.url).origin,startedAt,savedAt:Date.now(),steps,tables}});
       return {ok:true};
     },respond);
   }

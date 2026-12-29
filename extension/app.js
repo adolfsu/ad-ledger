@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.17.0
+ *  版本：3.18.0
  */
 "use strict";
 
@@ -5935,7 +5935,7 @@ function startPromo() {
         select("guidePlatform", platforms, platform || platforms[0][0])+
         '<input type="url" id="guideUrl" placeholder="粘贴已打开的推广报表网址" style="flex:1;min-width:200px">'+
         btn("guide","打开适配助手",true)+btn("guideExport","下载适配包")
-      )+'<small>仅需一个该站点的报表标签页。打开助手 → 开始识别 → 查询、翻页、导出 → 保存到本机。每个平台保存最近一次结果。</small><div id="guideStatus" role="status"></div>') : "") +
+      )+'<small>仅需一个该站点的报表标签页。打开助手 → 开始识别 → 选择日期并等待列表刷新 → 保存到本机。拼多多请选单日，翻页、导出按页面实际提供的入口操作。每个平台保存最近一次结果。</small><div id="guideStatus" role="status"></div>') : "") +
       box(
         "店铺登记",
         line(

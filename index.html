@@ -1004,7 +1004,7 @@ tfoot td{background:var(--foot-bg);border-top:1px solid var(--border2)}
 <body>
 
 <div class="topbar" id="topbar">
-  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-29 · 推广报表采集适配助手与本机适配包">v3.17.0</span></h1>
+  <h1><span class="logo">📊</span>投放利润看板<span class="ver" id="verBadge" title="2026-12-29 · 拼多多日历选日与自动刷新报表读取">v3.18.0</span></h1>
   <span class="srcchip" id="srcChip"></span>
   <div class="viewtabs" id="viewTabs" role="tablist" aria-label="视图切换">
     <button type="button" class="vtab" data-view="promo" role="tab" aria-selected="false">总预览</button>
@@ -7221,7 +7221,7 @@ function startPromo() {
         select("guidePlatform", platforms, platform || platforms[0][0])+
         '<input type="url" id="guideUrl" placeholder="粘贴已打开的推广报表网址" style="flex:1;min-width:200px">'+
         btn("guide","打开适配助手",true)+btn("guideExport","下载适配包")
-      )+'<small>仅需一个该站点的报表标签页。打开助手 → 开始识别 → 查询、翻页、导出 → 保存到本机。每个平台保存最近一次结果。</small><div id="guideStatus" role="status"></div>') : "") +
+      )+'<small>仅需一个该站点的报表标签页。打开助手 → 开始识别 → 选择日期并等待列表刷新 → 保存到本机。拼多多请选单日，翻页、导出按页面实际提供的入口操作。每个平台保存最近一次结果。</small><div id="guideStatus" role="status"></div>') : "") +
       box(
         "店铺登记",
         line(

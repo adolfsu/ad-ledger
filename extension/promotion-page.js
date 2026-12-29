@@ -17,6 +17,61 @@
     if (ids.size !== 1) throw Error("无法唯一识别店铺 ID，请手动导入");
     return [...ids][0];
   }
+  function calendarDate() {
+    const dates = new Set();
+    for (const input of document.querySelectorAll("input:not([type=password])")) {
+      if (!input.getClientRects().length) continue;
+      const value = input.value.trim();
+      if (!/^\d{4}[-/.年]/.test(value)) continue;
+      const pattern = /(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?/g;
+      if (value.replace(pattern, "").replace(/[\s至到~～—-]/g, ""))
+        throw Error("日期显示不完整，请在日历选单日");
+      for (const [, year, month, day] of value.matchAll(pattern))
+        dates.add(year + "-" + month.padStart(2, "0") + "-" + day.padStart(2, "0"));
+    }
+    if (dates.size !== 1) throw Error("请在日历选择同一天作为起止日期，等待刷新后同步");
+    return [...dates][0];
+  }
+  function readPdd() {
+    if (document.querySelector("[aria-busy=true]")) throw Error("等待报表刷新完成后再同步");
+    const reports = [];
+    for (const table of document.querySelectorAll("table")) {
+      if (!table.offsetWidth || !table.tHead) continue;
+      const header = [...table.tHead.rows].find(
+        (row) => /花费\s*[（(]元[）)]/.test(row.innerText) && /曝光量|点击量/.test(row.innerText),
+      );
+      if (!header) continue;
+      const seen = new Set();
+      const columns = [...header.cells].map((cell, i) => {
+        const label = cell.innerText.trim().split("\n")[0].trim();
+        const name = !label || seen.has(label) ? "列" + (i + 1) + " " + label : label;
+        seen.add(name);
+        return name;
+      });
+      const rows = [...table.tBodies]
+        .flatMap((b) => [...b.rows])
+        .filter((row) => row.getClientRects().length)
+        .map((row) => {
+          if (row.cells.length !== columns.length) throw Error("表格列数不一致，已停止");
+          const data = Object.fromEntries(columns.map((label, i) => [label, row.cells[i].innerText.trim()]));
+          if (!data.商品ID && !data.商品id) {
+            const ids = new Set(
+              [...row.innerText.matchAll(/(?:商品\s*ID|商品编号)\s*[:：]?\s*([\w-]+)/gi)].map((m) => m[1]),
+            );
+            if (ids.size !== 1) throw Error("请在表格中显示商品 ID，无法确认商品归属");
+            data.商品ID = [...ids][0];
+          }
+          if (!columns.some((k) => ["日期", "统计日期", "时间", "date"].includes(k)))
+            data.日期 = calendarDate();
+          return data;
+        });
+      if (rows.length) reports.push(rows);
+    }
+    if (!reports.length) return readTable();
+    if (reports.some((rows) => JSON.stringify(rows) !== JSON.stringify(reports[0])))
+      throw Error("多张推广表内容不同，已停止");
+    return reports[0];
+  }
   function readTable() {
     const tables = [...document.querySelectorAll("table")].filter(
       (el) => el.offsetWidth && el.tHead && /日期/.test(el.tHead.innerText),
@@ -47,7 +102,15 @@
     button.textContent = "同步中…";
     try {
       const id = identity();
-      const rows = readTable();
+      const { promoSites } = await chrome.storage.local.get("promoSites");
+      const pdd = promoSites?.[location.origin] === "pdd";
+      const rows = pdd ? readPdd() : readTable();
+      if (pdd) {
+        button.textContent = "核对刷新后的表格…";
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (identity() !== id || JSON.stringify(rows) !== JSON.stringify(readPdd()))
+          throw Error("日期、店铺或表格仍在变化，请刷新完成后再同步");
+      }
       const result = await chrome.runtime.sendMessage({ type: "promo:visible", id, rows });
       button.textContent = result?.ok
         ? "已同步 " + new Date().toTimeString().slice(0, 5)

@@ -15,9 +15,14 @@
       "<small>仅记录报表表头、控件位置和操作类别。刷新或关闭会停止。保存后回看板下载适配包。</small></section></article>";
     document.body.append(host);
     const get = (id) => root.getElementById(id);
+    const calendar = platform === "pdd";
+    if (calendar)
+      root.querySelector("section p").textContent =
+        "选昨日，等列表自动刷新。也可打开日历选单日。若有下一页再点一次，最后保存。";
     const labels = ["店铺标识", "日期选择", "昨日", "近七天", "查询", "下一页", "导出", "表头"];
     get("site").textContent = { pdd: "拼多多", dy: "千川", tb: "万相台" }[platform];
-    for (const name of labels) get("role").add(new Option(name, name));
+    const visibleLabels = calendar ? ["店铺标识", "日期选择", "昨日", "日历选日", "下一页", "表头"] : labels;
+    for (const name of visibleLabels) get("role").add(new Option(name, name));
     let active = false,
       picking = "",
       steps = [],
@@ -47,7 +52,7 @@
       const found = new Set(steps.map((s) => s.role));
       if (tables.length) found.add("表头");
       get("list").textContent =
-        labels.map((l) => (found.has(l) ? "✓ " : "○ ") + l).join("  ") +
+        visibleLabels.map((l) => (found.has(l) ? "✓ " : "○ ") + l).join("  ") +
         "\n" +
         steps.length +
         " 步 · " +
@@ -88,7 +93,7 @@
         if (tables.length >= 15) break;
         const columns = [...group.children].slice(0, 100).map((cell) => {
           const label = cell.innerText?.trim().replace(/\s+/g, " ") || "";
-          return /^(?=.{1,32}$)(?=.*(?:商品|日期|时间|点击|转化|曝光|消耗|展现|成交|投产|花费|支付|收藏|加购|订单|推广|广告|计划|费用|店铺|流量|宝贝|ROI|GMV|CPC|CTR|ROAS|CVR))[\u4e00-\u9fa5A-Za-z（）() %／/·0-9_-]+$/i.test(
+          return /^(?=.{1,32}$)(?=.*(?:商品|日期|时间|交易|金额|点击|转化|曝光|消耗|展现|成交|投产|花费|支付|收藏|加购|订单|推广|广告|计划|费用|店铺|流量|宝贝|ROI|GMV|CPC|CTR|ROAS|CVR))[\u4e00-\u9fa5A-Za-z（）() %／/·0-9_-]+$/i.test(
             label,
           ) && !/[0-9]{4}|[A-Za-z]{12}/.test(label)
             ? label
@@ -137,12 +142,25 @@
         /^(下一页|下页|next|›|>)$/i,
         /^(导出|下载)(报表|数据|明细|文件|全部)?$/,
       ];
-      const role =
+      let role =
         picking ||
         (target.matches("input[type=date]") ? "日期选择" : labels[patterns.findIndex((p) => p.test(name))]);
+      if (calendar && !manual) {
+        const calendarCell = target.closest('[role="gridcell"],td,button,span,div');
+        if (target.matches("input") && (target.readOnly || /日期|时间/.test(target.placeholder)))
+          role = "日期选择";
+        if (
+          calendarCell &&
+          /^(0?[1-9]|[12]\d|3[01])$/.test(name) &&
+          target.closest('[role="dialog"],[class*="calendar" i],[class*="picker" i],[role="grid"]') &&
+          !target.closest("tbody tr[data-row-key]")
+        )
+          role = "日历选日";
+        if (["查询", "导出"].includes(role)) role = "";
+      }
       picking = "";
       if (!role) return;
-      const selector = path(manual ? e.target : target);
+      const selector = path(manual && role !== "下一页" ? e.target : target);
       if (!selector) {
         status("该控件结构不支持，请标记外层位置");
         paint();
@@ -152,6 +170,7 @@
         status("已达 80 步，请保存");
         return;
       }
+      if (calendar && manual) steps = steps.filter((step) => step.selector !== selector);
       steps.push({ role, selector, method: manual ? "手动定位" : "点击" });
       status("已记录 · " + role);
       paint();
