@@ -1,6 +1,6 @@
 /* 由 build/build.js 从 index.html 自动生成，请勿直接修改本文件。
  *  改逻辑请改 index.html，然后执行：node build/build.js
- *  版本：3.16.0
+ *  版本：3.17.0
  */
 "use strict";
 
@@ -5931,6 +5931,11 @@ function startPromo() {
   function imports() {
     const shops = [...new Set(ROWS.map((r) => r.店铺名称).filter(Boolean))];
     return (
+      (ext ? box("采集适配助手",line(
+        select("guidePlatform", platforms, platform || platforms[0][0])+
+        '<input type="url" id="guideUrl" placeholder="粘贴已打开的推广报表网址" style="flex:1;min-width:200px">'+
+        btn("guide","打开适配助手",true)+btn("guideExport","下载适配包")
+      )+'<small>仅需一个该站点的报表标签页。打开助手 → 开始识别 → 查询、翻页、导出 → 保存到本机。每个平台保存最近一次结果。</small><div id="guideStatus" role="status"></div>') : "") +
       box(
         "店铺登记",
         line(
@@ -6015,6 +6020,16 @@ function startPromo() {
       )
     );
   }
+  async function guideRecords(){
+    const records=await chrome.storage.local.get(platforms.map(([id])=>"guide:"+id));
+    return Object.values(records);
+  }
+  async function guideStatus(){
+    const el=$("guideStatus");
+    if(!el)return;
+    const records=await guideRecords();
+    el.textContent=records.map(r=>adapters[r.platform].label+" · "+r.steps.length+" 步 · "+r.tables.length+" 组表头 · "+new Date(r.savedAt).toLocaleString()).join("　");
+  }
   function draw() {
     actions = [];
     const available = state.shops.filter((s) => !platform || s.platform === platform);
@@ -6044,6 +6059,7 @@ function startPromo() {
       esc(notice) +
       "</div></div>" +
       (screen === "import" ? imports() : screen === "pending" ? pending() : home());
+    if(ext&&screen==="import")guideStatus();
     if (screen === "shop")
       root
         .querySelectorAll("section")
@@ -6193,6 +6209,23 @@ function startPromo() {
   async function action(a) {
     if (a.startsWith("act")) return actions[Number(a.slice(3))]();
     if (["home", "pending", "import"].includes(a)) return go(a);
+    if(a==="guide"){
+      const url=new URL(value("guideUrl"));
+      check(url.protocol==="https:","请粘贴 HTTPS 推广页地址");
+      const site=value("guidePlatform");
+      check(await chrome.permissions.request({origins:[url.origin+"/*"]}),"站点未授权");
+      const result=await chrome.runtime.sendMessage({type:"guide:open",origin:url.origin,platform:site});
+      check(result?.ok,result?.msg||"打开失败");
+      $("guideUrl").value=url.origin;
+      $("guideStatus").textContent="助手已在报表页面打开";
+      return;
+    }
+    if(a==="guideExport"){
+      const records=await guideRecords();
+      check(records.length,"还没有保存的适配记录");
+      download("推广适配包-"+Date.now()+".json",JSON.stringify({format:"ad-ledger-guide-1",records},null,2));
+      return;
+    }
     if(a==="disconnect"){
       const {promoSites={}}=await chrome.storage.local.get("promoSites");
       for(const origin of Object.keys(promoSites)){
@@ -6394,6 +6427,9 @@ function startPromo() {
     $("prMetric").onchange = trend;
     trend();
   }
+  if(ext)chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area==="local"&&Object.keys(changes).some(k=>k.startsWith("guide:")))guideStatus();
+  });
   window.__promo = { drawer, draw };
   const request = indexedDB.open("adledger_promotion_v1", 1);
   request.onupgradeneeded = () => request.result.createObjectStore("ledger");

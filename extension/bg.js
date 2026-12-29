@@ -1786,3 +1786,30 @@ chrome.alarms.onAlarm.addListener(async alarm=>{
     chrome.runtime.sendMessage({type:"promo:stopped"}).catch(()=>{});
   }
 });
+
+// 助手独立于同步登记。授权只用于当前用户选择的标签页，不改变店铺绑定。
+chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
+  if(!['pdd','dy','tb'].includes(msg.platform))return;
+  if(msg.type==='guide:open' && sender.url?.split(/[?#]/)[0]===chrome.runtime.getURL('app.html')){
+    return reply(async()=>{
+      const url=new URL(msg.origin);
+      if(url.protocol!=='https:')throw Error('需要 HTTPS 报表地址');
+      const tabs=await chrome.tabs.query({url:url.origin+'/*'});
+      if(tabs.length!==1)throw Error('请保留一个该站点的报表标签页');
+      const target={tabId:tabs[0].id};
+      await chrome.scripting.executeScript({target,files:['adaptation.js']});
+      await chrome.scripting.executeScript({target,func:platform=>globalThis.openLedgerGuide(platform),args:[msg.platform]});
+      await chrome.tabs.update(target.tabId,{active:true});
+      await chrome.windows.update(tabs[0].windowId,{focused:true});
+      return {ok:true};
+    },respond);
+  }
+  if(msg.type==='guide:save' && sender.tab && sender.frameId===0 && sender.url?.startsWith('https://')){
+    return reply(async()=>{
+      const {steps,tables,platform,startedAt}=msg;
+      if(!Array.isArray(steps)||!Array.isArray(tables)||steps.length>80||tables.length>15)throw Error('适配包格式错误');
+      await sset({['guide:'+platform]:{platform,origin:new URL(sender.url).origin,startedAt,savedAt:Date.now(),steps,tables}});
+      return {ok:true};
+    },respond);
+  }
+});
